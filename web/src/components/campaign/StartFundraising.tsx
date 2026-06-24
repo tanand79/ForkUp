@@ -7,10 +7,20 @@ import forkupLogo from "@/assets/forkup-logo.png";
 import heroCommunity from "@/assets/hero-community.jpg";
 import { useCampaign } from "@/lib/campaign-context";
 import { checkNonprofitReadiness } from "@/lib/api";
+import { resolveDashboardStep } from "@/lib/campaign-auth";
 
 export function StartFundraising() {
-  const { hasDraft, resumeDraft, startNewCampaign, goTo, state } = useCampaign();
+  const { hasDraft, resumeDraft, startNewCampaign, goTo, state, step } = useCampaign();
   const [checking, setChecking] = useState(false);
+
+  const dashboardStep = resolveDashboardStep(
+    state.accountIntent,
+    state.nonprofitMemberships.length > 0,
+    state.businessMemberships.length > 0,
+    step,
+  );
+  const hasDashboard =
+    state.nonprofitMemberships.length > 0 || state.businessMemberships.length > 0;
 
   const beginCampaign = async () => {
     if (!state.nonprofitProfile) {
@@ -76,10 +86,16 @@ export function StartFundraising() {
           )}
           {!checking && <ArrowRight className="size-4" />}
         </button>
-        {state.nonprofitProfile?.id && (
+        {hasDashboard && (
           <button
             type="button"
-            onClick={() => goTo("nonprofit-dashboard")}
+            onClick={() =>
+              goTo(
+                dashboardStep === "nonprofit-claim" || dashboardStep === "business-claim"
+                  ? "account-hub"
+                  : dashboardStep,
+              )
+            }
             className="mt-4 text-sm font-medium text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
           >
             ← Back to your dashboard

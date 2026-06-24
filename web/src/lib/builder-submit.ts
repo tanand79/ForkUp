@@ -1,6 +1,7 @@
 import type { CampaignState, InvitedBusiness, SupportMethod } from "@/lib/campaign-context";
 import type { Business } from "@/data/businesses";
 import { givebackMethodForBusiness } from "@/lib/method-timing";
+import { subtractCalendarDays, toDateOnlyString } from "@/lib/date-only";
 
 export type ApiMethodType =
   | "dine_and_donate"
@@ -54,6 +55,8 @@ export interface CreateCampaignPayload {
   }[];
   termsAccepted: boolean;
   launch: boolean;
+  /** When set, update this campaign instead of creating a new one. */
+  existingSlug?: string;
 }
 
 export interface CreateCampaignResult {
@@ -108,11 +111,33 @@ export function buildCreateCampaignPayload(
   const methods = selectedMethods(state);
   const invitations: CreateCampaignPayload["invitations"] = [];
   const newBusinessInvites: CreateCampaignPayload["newBusinessInvites"] = [];
+  const lockedKeys = new Set(
+    (state.lockedBusinessPartners ?? []).map((p) => `${p.businessId}:${p.locationId}`),
+  );
 
   if (state.methods.giveback || state.methods.guestBartending) {
+    for (const partner of state.lockedBusinessPartners ?? []) {
+      let locationId = partner.locationId;
+      if (!locationId) {
+        const parsed = state.selectedBusinessIds
+          .map((id) => parseApiBusinessId(id))
+          .find((p) => p?.businessId === partner.businessId);
+        locationId = parsed?.locationId ?? 0;
+      }
+      if (!partner.businessId || !locationId) continue;
+
+      invitations.push({
+        businessId: partner.businessId,
+        locationId,
+        methodType: partner.methodType as ApiMethodType,
+        givebackPercentage: partner.givebackPercentage,
+      });
+    }
+
     for (const id of state.selectedBusinessIds) {
       const parsed = parseApiBusinessId(id);
       if (!parsed) continue;
+      if (lockedKeys.has(`${parsed.businessId}:${parsed.locationId}`)) continue;
 
       const business = selectedBusinesses.find((b) => b.id === id);
       const methodType = state.methods.guestBartending
@@ -130,6 +155,7 @@ export function buildCreateCampaignPayload(
     }
 
     for (const invite of state.invited) {
+      if (invite.persisted) continue;
       newBusinessInvites.push({
         businessName: invite.name,
         businessEmail: invite.email,
@@ -159,6 +185,51 @@ export function buildCreateCampaignPayload(
     newBusinessInvites,
     termsAccepted: state.termsAccepted,
     launch: options.launch,
+    existingSlug: state.campaignSlug ?? undefined,
+  };
+}
+
+const DEFAULT_COVER = "/placeholder-cover.jpg";
+
+function defaultCampaignDates(): { startDate: string; endDate: string } {
+  const start = new Date();
+  const end = new Date(start);
+  end.setDate(end.getDate() + 30);
+  return {
+    startDate: toDateOnlyString(start),
+    endDate: toDateOnlyString(end),
+  };
+}
+
+/** Whether enough builder state exists to persist a draft row in the API. */
+export function canSaveDraftToServer(state: CampaignState): boolean {
+  return selectedMethods(state).length > 0;
+}
+
+/**
+ * Build a draft payload for Save & Exit — fills required API fields with safe defaults
+ * so progress is stored in the database (single source of truth), not localStorage.
+ */
+export function buildDraftSavePayload(
+  state: CampaignState,
+  nonprofit: NonprofitProfileInput,
+  selectedBusinesses: Business[],
+): CreateCampaignPayload | null {
+  if (!canSaveDraftToServer(state)) return null;
+
+  const defaults = defaultCampaignDates();
+  const base = buildCreateCampaignPayload(state, nonprofit, selectedBusinesses, { launch: false });
+
+  return {
+    ...base,
+    campaignName: state.title.trim() || `Support ${nonprofit.organizationName}`,
+    campaignStory: state.description.trim() || "Campaign details in progress.",
+    startDate: state.startDate || defaults.startDate,
+    endDate: state.endDate || defaults.endDate,
+    coverImage: state.cover?.url || state.logo?.url || DEFAULT_COVER,
+    termsAccepted: false,
+    launch: false,
+    existingSlug: state.campaignSlug ?? undefined,
   };
 }
 

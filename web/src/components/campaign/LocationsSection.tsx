@@ -4,14 +4,8 @@ import { ChevronDown, MapPin, Users, Utensils, ShoppingBag, Scissors, ChevronLef
 import useEmblaCarousel from "embla-carousel-react";
 import { ScrollReveal } from "@/components/ScrollReveal";
 import { useCampaign } from "@/lib/campaign-context";
-import { getNonprofitName, getPublicLocations, hasCampaignBusinesses } from "@/lib/campaign-display";
+import { getNonprofitName, getPublicLocations } from "@/lib/campaign-display";
 import forkupLogo from "@/assets/forkup-logo.png";
-import sovanaImg from "@/assets/restaurant-sovana.jpg";
-import pearImg from "@/assets/restaurant-pear.jpg";
-import kildaresImg from "@/assets/restaurant-kildares.jpg";
-import masImg from "@/assets/restaurant-mas.jpg";
-import shopImg from "@/assets/shop-threadbare.jpg";
-import salonImg from "@/assets/service-salon.jpg";
 
 type BusinessType = "dine" | "shop" | "service" | "event" | "other";
 
@@ -40,90 +34,6 @@ const TYPE_CONFIG: Record<BusinessType, { label: string; icon: typeof Utensils; 
   event: { label: "Event", icon: Users, emoji: "🎉", ctaCollapsed: "Attend Event" },
   other: { label: "Participate", icon: MapPin, emoji: "📍", ctaCollapsed: "Participate" },
 };
-
-// Demo locations — used only as a design preview when the campaign model has
-// no businesses at all (e.g. an empty/un-built campaign). Once a campaign has
-// real businesses, the public list is derived from accepted businesses only.
-const DEMO_LOCATIONS: Location[] = [
-  {
-    id: 1,
-    name: "Sovana Bistro",
-    image: assetSrc(sovanaImg),
-    city: "Kennett Square, PA",
-    address: "696 Unionville Rd, Kennett Square, PA 19348",
-    type: "dine",
-    description: "An intimate, farm-to-table bistro known for its warm atmosphere and locally sourced seasonal menu.",
-    actionLine: "Dine In or Takeout",
-    donationPercent: 15,
-    supporterCount: 18,
-    booking: { platform: "resy", label: "Book on Resy", url: "#" },
-  },
-  {
-    id: 2,
-    name: "The Pear",
-    image: assetSrc(pearImg),
-    city: "West Chester, PA",
-    address: "10 N Church St, West Chester, PA 19380",
-    type: "dine",
-    description: "A beloved neighborhood gem offering New American cuisine in a cozy, welcoming setting.",
-    actionLine: "Dine In or Takeout",
-    donationPercent: 15,
-    supporterCount: 24,
-    booking: { platform: "opentable", label: "Find a Table", url: "#" },
-  },
-  {
-    id: 3,
-    name: "Kildare's Irish Pub",
-    image: assetSrc(kildaresImg),
-    city: "West Chester, PA",
-    address: "18 W Gay St, West Chester, PA 19380",
-    type: "dine",
-    description: "A lively Irish pub with hearty food, great drinks, and the kind of welcome that makes everyone feel at home.",
-    actionLine: "Dine In or Takeout",
-    donationPercent: 10,
-    supporterCount: 11,
-    booking: { platform: "walkin", label: "Walk-ins Welcome", url: null },
-  },
-  {
-    id: 4,
-    name: "MAS Mexicali Cantina",
-    image: assetSrc(masImg),
-    city: "West Chester, PA",
-    address: "102 E Market St, West Chester, PA 19382",
-    type: "dine",
-    description: "Bold, colorful Mexican-inspired cuisine with generous portions and a vibrant atmosphere perfect for groups.",
-    actionLine: "Dine In or Takeout",
-    donationPercent: 15,
-    supporterCount: 9,
-    booking: { platform: "walkin", label: "Walk-ins Welcome", url: null },
-  },
-  {
-    id: 5,
-    name: "Threadbare Boutique",
-    image: assetSrc(shopImg),
-    city: "West Chester, PA",
-    address: "24 S High St, West Chester, PA 19382",
-    type: "shop",
-    description: "A curated boutique featuring locally made goods, gifts, and clothing — the kind of place where every purchase feels personal.",
-    actionLine: "Shop In Store",
-    donationPercent: 10,
-    supporterCount: 13,
-    booking: { platform: "store", label: "Visit Store", url: null },
-  },
-  {
-    id: 6,
-    name: "Roots Hair Studio",
-    image: assetSrc(salonImg),
-    city: "West Chester, PA",
-    address: "45 E Market St, West Chester, PA 19382",
-    type: "service",
-    description: "A modern, welcoming salon known for personalized care and a warm neighborhood feel. Walk in feeling stressed, walk out feeling great.",
-    actionLine: "Book an Appointment",
-    donationPercent: 20,
-    supporterCount: 7,
-    booking: { platform: "appointment", label: "Book Appointment", url: "#" },
-  },
-];
 
 const PARTY_SIZES = [1, 2, 3, 4, "5+"] as const;
 
@@ -589,14 +499,9 @@ export const LocationsSection = ({ id }: { id?: string }) => {
   const { state } = useCampaign();
   const nonprofitName = getNonprofitName(state);
 
-  // Public list rule:
-  //  • Campaign has real businesses → show ACCEPTED ones only (pending stay private).
-  //  • Campaign has businesses but none accepted yet → empty state (handled below).
-  //  • Campaign has no businesses at all → demo locations (design preview only).
   const accepted = getPublicLocations(state) as Location[];
-  const hasBusinesses = hasCampaignBusinesses(state);
-  const showEmptyState = hasBusinesses && accepted.length === 0;
-  const display: Location[] = hasBusinesses ? accepted : DEMO_LOCATIONS;
+  const display: Location[] = accepted;
+  const showEmptyState = display.length === 0;
   const [expandedId, setExpandedId] = useState<number | null>(null);
   // Per-business participation events. Each entry = one independent participation.
   const [participations, setParticipations] = useState<Record<number, Participant>>({});

@@ -67,15 +67,43 @@ export function pathForStep(
   pathname: string = "/",
   search: string = "",
 ): string {
+  return pathForStepWithParams(step, {}, pathname, search);
+}
+
+export type StepQueryParams = Record<string, string | undefined>;
+
+/** Set `step` and optional extra query params (e.g. campaign slug for invite review). */
+export function pathForStepWithParams(
+  step: StepId,
+  extra: StepQueryParams = {},
+  pathname: string = "/",
+  search: string = "",
+): string {
   const params = new URLSearchParams(search.replace(/^\?/, ""));
   if (step === "website-landing") {
     params.delete("step");
   } else {
     params.set("step", step);
   }
+  for (const [key, value] of Object.entries(extra)) {
+    if (value != null && value !== "") params.set(key, value);
+    else params.delete(key);
+  }
   const qs = params.toString();
   const base = pathname || "/";
   return qs ? `${base}?${qs}` : base;
+}
+
+/** Campaign + invitation context for the business invite status screen. */
+export function inviteReviewFromSearch(search: string): {
+  campaignSlug: string | null;
+  invitationId: string | null;
+} {
+  const params = new URLSearchParams(search.replace(/^\?/, ""));
+  return {
+    campaignSlug: params.get("campaign"),
+    invitationId: params.get("invitation"),
+  };
 }
 
 export function isStepSlug(slug: string): slug is string {

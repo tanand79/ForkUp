@@ -8,6 +8,7 @@ export type CampaignBusinessStatus =
   | "draft"
   | "invited"
   | "awaiting_acceptance"
+  | "changes_requested"
   | "accepted"
   | "declined"
   | "active"
@@ -34,6 +35,7 @@ export const BUSINESS_STATUS_LABEL: Record<CampaignBusinessStatus, string> = {
   draft: "Draft",
   invited: "Invited",
   awaiting_acceptance: "Invited — Awaiting Acceptance",
+  changes_requested: "Changes Requested",
   accepted: "Accepted",
   declined: "Declined",
   active: "Active",
@@ -55,7 +57,7 @@ export function fromLegacyInviteStatus(
     case "accepted":
       return "accepted";
     case "changes-requested":
-      return "awaiting_acceptance";
+      return "changes_requested";
     case "declined":
       return "declined";
     default:
@@ -74,7 +76,7 @@ export function fromApiAcceptanceStatus(status: string): CampaignBusinessStatus 
     case "declined":
       return "declined";
     case "changes_requested":
-      return "awaiting_acceptance";
+      return "changes_requested";
     case "live":
     case "completed":
       return "active";
@@ -92,6 +94,7 @@ export function businessStatusTone(
       return "success";
     case "awaiting_acceptance":
     case "invited":
+    case "changes_requested":
       return "warn";
     case "declined":
     case "removed":

@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   Heart,
+  Loader2,
   Megaphone,
   MessageSquareText,
   Pencil,
@@ -14,8 +15,14 @@ import {
   Send,
   XCircle,
 } from "lucide-react";
+
 import { useCampaign } from "@/lib/campaign-context";
 import type { BusinessChangeRequest } from "@/lib/campaign-context";
+import { formatDateOnlyLabel } from "@/lib/date-only";
+import { displayChangeRequestFields } from "@/lib/invite-change-request";
+import { usePartnerInvitation } from "@/hooks/use-partner-invitation";
+import { acceptPartnerInvitationChanges } from "@/lib/api";
+import { invalidateNonprofitDashboardCache } from "@/lib/nonprofit-dashboard-cache";
 import {
   Dialog,
   DialogContent,
@@ -39,16 +46,6 @@ import {
  *   • Declined                     — will not appear publicly.
  */
 
-// Fallback invitation target used when no business has been invited yet, so the
-// screen is always viewable in Design Mode.
-const DEMO_BUSINESS = {
-  name: "Sovana Bistro",
-  campaign: "Headstrong Summer Campaign",
-  method: "Dine & Donate",
-} as const;
-
-const INVITE_SENT = "June 6, 2026";
-
 type InviteView =
   | "awaiting"
   | "updated"
@@ -63,65 +60,73 @@ function mapStatusToView(status: string | undefined): InviteView {
     case "declined":
       return "declined";
     case "changes-requested":
+    case "changes_requested":
       return "changes-requested";
     default:
       return "awaiting";
   }
 }
 
-function formatPreferredDate(raw?: string): string | undefined {
-  if (!raw) return undefined;
-  // Accept either an ISO date (from <input type="date">) or free text.
-  const iso = /^\d{4}-\d{2}-\d{2}$/.test(raw);
-  if (!iso) return raw;
-  const d = new Date(raw + "T00:00:00");
-  if (Number.isNaN(d.getTime())) return raw;
-  return d.toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
-}
-
 export function BusinessInviteFlow() {
   const { state, goTo, setInvitedStatus } = useCampaign();
+  const {
+    campaignSlug,
+    invitation: apiInvitation,
+    apiDashboard,
+    loading,
+    error,
+    reload,
+  } = usePartnerInvitation();
 
-  // Prefer the first business asking for changes; otherwise the first invited
-  // business; otherwise -1 (use the demo invitation).
   const targetIndex = useMemo(() => {
-    const changes = state.invited.findIndex(
-      (b) => b.status === "changes-requested",
-    );
-    if (changes >= 0) return changes;
-    return state.invited.length > 0 ? 0 : -1;
-  }, [state.invited]);
+    const email = apiInvitation?.businessEmail?.trim().toLowerCase();
+    if (email) {
+      const byEmail = state.invited.findIndex(
+        (b) => b.email?.trim().toLowerCase() === email,
+      );
+      if (byEmail >= 0) return byEmail;
+    }
+    return -1;
+  }, [state.invited, apiInvitation?.businessEmail]);
 
-  const business = targetIndex >= 0 ? state.invited[targetIndex] : null;
+  const businessName = apiInvitation?.businessName ?? "";
+  const campaign = apiDashboard?.name ?? "";
+  const method = apiInvitation?.methodName ?? "";
+  const inviteSentLabel = apiInvitation?.invitedAt
+    ? formatDateOnlyLabel(String(apiInvitation.invitedAt), {
+        year: "numeric",
+        month: "long",
+        day: "numeric",
+      })
+    : "recently";
+  const changeRequestDisplay = displayChangeRequestFields(
+    apiInvitation?.changeRequestMessage,
+  );
+  const changeRequest = changeRequestDisplay.parsed;
 
-  const businessName = business?.name ?? DEMO_BUSINESS.name;
-  const campaign = DEMO_BUSINESS.campaign;
-  const method = business?.participationMethod ?? DEMO_BUSINESS.method;
-  const changeRequest: BusinessChangeRequest | undefined = business?.changeRequest;
-
-  // The view is driven by the business's status in context. Local state lets
-  // edits/reminders update the screen optimistically without losing context.
   const [view, setView] = useState<InviteView>(() =>
-    mapStatusToView(business?.status),
+    mapStatusToView(apiInvitation?.acceptanceStatus),
   );
   useEffect(() => {
-    setView(mapStatusToView(business?.status));
-  }, [business?.status]);
+    setView(mapStatusToView(apiInvitation?.acceptanceStatus));
+  }, [apiInvitation?.acceptanceStatus]);
 
   const [statusMessage, setStatusMessage] = useState(
-    "Invitation sent " +
-      INVITE_SENT +
-      ". No action is required right now. You can send a reminder at any time.",
+    `Invitation sent ${inviteSentLabel}. No action is required right now. You can send a reminder at any time.`,
   );
+
+  useEffect(() => {
+    setStatusMessage(
+      `Invitation sent ${inviteSentLabel}. No action is required right now. You can send a reminder at any time.`,
+    );
+  }, [inviteSentLabel]);
 
   const [reminderOpen, setReminderOpen] = useState(false);
   const [reminderSent, setReminderSent] = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
   const [successMessage, setSuccessMessage] = useState("");
+  const [accepting, setAccepting] = useState(false);
+  const [acceptError, setAcceptError] = useState<string | null>(null);
 
   const changesRef = useRef<HTMLDivElement | null>(null);
 
@@ -158,15 +163,40 @@ export function BusinessInviteFlow() {
     setShowSuccess(true);
   };
 
-  // Accept the business-requested terms: the invitation now reflects those
-  // terms and the business becomes a confirmed, public participant.
-  const acceptChanges = () => {
-    if (targetIndex >= 0) {
-      setInvitedStatus(targetIndex, "accepted");
+  // Accept the business-requested terms: persist to API and refresh dashboards.
+  const acceptChanges = async () => {
+    if (!campaignSlug || !apiInvitation) return;
+    setAccepting(true);
+    setAcceptError(null);
+    try {
+      await acceptPartnerInvitationChanges(campaignSlug, apiInvitation.id);
+      const nonprofitId = state.nonprofitProfile?.id;
+      if (nonprofitId) invalidateNonprofitDashboardCache(nonprofitId);
+      if (targetIndex >= 0) setInvitedStatus(targetIndex, "accepted");
+      reload();
+      setView("accepted");
+      setSuccessMessage(`Changes accepted. ${businessName} is now confirmed.`);
+      setShowSuccess(true);
+      window.dispatchEvent(new CustomEvent("forkup-partner-invitation-updated"));
+    } catch (err) {
+      setAcceptError(err instanceof Error ? err.message : "Failed to accept changes");
+    } finally {
+      setAccepting(false);
     }
-    setView("accepted");
-    setSuccessMessage(`Changes accepted. ${businessName} is now confirmed.`);
-    setShowSuccess(true);
+  };
+
+  const navigateToEditInvite = () => {
+    if (campaignSlug && apiInvitation) {
+      goTo("edit-invite", {
+        statePatch: { campaignSlug },
+        query: {
+          campaign: campaignSlug,
+          invitation: String(apiInvitation.id),
+        },
+      });
+      return;
+    }
+    goTo("edit-invite");
   };
 
   // Edit & Resend: hand the business-requested terms to the edit screen so the
@@ -182,12 +212,30 @@ export function BusinessInviteFlow() {
     } catch {
       /* ignore storage errors */
     }
-    goTo("edit-invite");
+    navigateToEditInvite();
   };
 
   const reviewChanges = () => {
-    changesRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (
+      view !== "changes-requested" &&
+      apiInvitation?.acceptanceStatus === "changes_requested"
+    ) {
+      setView("changes-requested");
+    }
+    window.requestAnimationFrame(() => {
+      changesRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
   };
+
+  useEffect(() => {
+    if (apiInvitation?.acceptanceStatus !== "changes_requested") return;
+    const timer = window.setTimeout(() => {
+      changesRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [apiInvitation?.id, apiInvitation?.acceptanceStatus]);
+
+  const backTarget = campaignSlug ? "dashboard" : "businesses";
 
   // ---- Status chip styling per view ----
   const statusChip = {
@@ -220,16 +268,49 @@ export function BusinessInviteFlow() {
 
   const ChipIcon = statusChip.icon;
 
-  const preferredDate = formatPreferredDate(changeRequest?.preferredDate);
+  const preferredDate = changeRequestDisplay.preferredDateLabel;
+
+  if (!campaignSlug) {
+    return (
+      <main className="mx-auto max-w-3xl px-5 py-16 text-center text-sm text-muted-foreground">
+        Open this screen from your campaign dashboard to review a business invitation.
+      </main>
+    );
+  }
+
+  if (loading) {
+    return (
+      <main className="mx-auto flex min-h-[50vh] max-w-3xl items-center justify-center px-5">
+        <Loader2 className="size-8 animate-spin text-primary" />
+      </main>
+    );
+  }
+
+  if (!apiInvitation) {
+    return (
+      <main className="mx-auto max-w-3xl px-5 py-16 text-center">
+        <p className="text-sm text-destructive">
+          {error ?? "Invitation not found for this campaign."}
+        </p>
+        <button
+          type="button"
+          onClick={() => goTo("dashboard")}
+          className="mt-4 text-sm font-medium text-primary hover:underline"
+        >
+          Back to campaign
+        </button>
+      </main>
+    );
+  }
 
   return (
     <main className="mx-auto max-w-3xl px-5 py-10 pb-24 sm:px-6 sm:py-12">
       <button
-        onClick={() => goTo("businesses")}
+        onClick={() => goTo(backTarget)}
         className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
       >
         <ArrowLeft className="size-4" />
-        Back to businesses
+        {campaignSlug ? "Back to campaign" : "Back to businesses"}
       </button>
 
       <div className="animate-rise mb-8">
@@ -237,9 +318,15 @@ export function BusinessInviteFlow() {
           Invitation Status
         </h1>
         <p className="mt-3 max-w-[60ch] text-pretty text-base text-muted-foreground">
-          {view === "changes-requested"
-            ? "This business replied with requested changes. Review what they asked for below and choose how to respond."
-            : "We’ll update the status automatically as this business responds to your invitation."}
+          {loading
+            ? "Loading invitation details…"
+            : error
+              ? error
+              : !campaignSlug
+              ? "Open this screen from your campaign dashboard to review a business partner invitation."
+              : view === "changes-requested"
+                ? "This business replied with requested changes. Review what they asked for below and choose how to respond."
+                : "We’ll update the status automatically as this business responds to your invitation."}
         </p>
       </div>
 
@@ -263,7 +350,7 @@ export function BusinessInviteFlow() {
         <div className="mt-6 divide-y divide-border rounded-2xl border border-border bg-background px-4">
           <DetailRow icon={Megaphone} label="Campaign" value={campaign} />
           <DetailRow icon={Heart} label="Fundraising method" value={method} />
-          <DetailRow icon={Send} label="Invitation sent" value={INVITE_SENT} />
+          <DetailRow icon={Send} label="Invitation sent" value={inviteSentLabel} />
           <DetailRow
             icon={Bell}
             label="Reminder sent"
@@ -315,17 +402,15 @@ export function BusinessInviteFlow() {
               icon={Percent}
               label="Preferred Giveback"
               value={
-                changeRequest?.preferredGiveback != null
-                  ? `${changeRequest.preferredGiveback}%`
-                  : "No preference provided"
+                changeRequestDisplay.preferredGivebackLabel ?? "No preference provided"
               }
             />
             <RequestRow
               icon={MessageSquareText}
               label="Message"
               value={
-                changeRequest?.message
-                  ? `“${changeRequest.message}”`
+                changeRequestDisplay.messageLabel
+                  ? `“${changeRequestDisplay.messageLabel}”`
                   : "No message provided"
               }
             />
@@ -355,15 +440,25 @@ export function BusinessInviteFlow() {
         </p>
       )}
 
+      {acceptError && (
+        <p className="animate-rise mt-4 text-sm text-destructive">{acceptError}</p>
+      )}
+
       {/* Actions — vary by status */}
       <div className="mt-7 flex flex-wrap items-center gap-3">
         {view === "changes-requested" ? (
           <>
             <button
-              onClick={acceptChanges}
-              className="inline-flex h-12 items-center gap-2 rounded-full bg-primary px-6 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/25 transition-all hover:bg-primary-dark active:scale-95"
+              type="button"
+              onClick={() => void acceptChanges()}
+              disabled={accepting}
+              className="inline-flex h-12 items-center gap-2 rounded-full bg-primary px-6 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/25 transition-all hover:bg-primary-dark active:scale-95 disabled:opacity-60"
             >
-              <CheckCircle2 className="size-4" />
+              {accepting ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <CheckCircle2 className="size-4" />
+              )}
               Accept Changes
             </button>
             <button
@@ -383,11 +478,11 @@ export function BusinessInviteFlow() {
           </>
         ) : view === "accepted" || view === "declined" ? (
           <button
-            onClick={() => goTo("businesses")}
+            onClick={() => goTo(backTarget)}
             className="inline-flex h-12 items-center gap-2 rounded-full border border-border px-5 text-sm font-medium transition-colors hover:bg-secondary"
           >
             <ArrowLeft className="size-4" />
-            Back to businesses
+            {campaignSlug ? "Back to campaign" : "Back to businesses"}
           </button>
         ) : (
           <>
@@ -399,7 +494,7 @@ export function BusinessInviteFlow() {
               Send Reminder
             </button>
             <button
-              onClick={() => goTo("edit-invite")}
+              onClick={navigateToEditInvite}
               className="inline-flex h-12 items-center gap-2 rounded-full border border-border px-5 text-sm font-medium transition-colors hover:bg-secondary"
             >
               <Pencil className="size-4" />

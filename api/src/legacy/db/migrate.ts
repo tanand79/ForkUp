@@ -6,21 +6,7 @@ import { pool } from "./pool";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const LEGACY_TABLES = ["businesses", "campaigns"];
-
-async function dropLegacyTables() {
-  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
-  for (const table of LEGACY_TABLES) {
-    await pool.query(`DROP TABLE IF EXISTS ${table}`);
-  }
-  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
-}
-
 export async function migrate(options: DbTaskOptions = {}) {
-  if (process.env.DATABASE_TARGET !== "production") {
-    await dropLegacyTables();
-  }
-
   const schema = fs.readFileSync(path.join(__dirname, "schema.sql"), "utf-8");
   const statements = schema
     .split(";")

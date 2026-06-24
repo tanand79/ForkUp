@@ -1,6 +1,6 @@
 import { ArrowLeft, LogOut } from "lucide-react";
 import { useCampaign, type StepId } from "@/lib/campaign-context";
-import { dashboardStepForAccount } from "@/lib/campaign-auth";
+import { resolveDashboardStep, roleHintFromStep, stashDashboardReturn } from "@/lib/campaign-auth";
 import { getAuthToken } from "@/lib/auth-storage";
 import { useClientMounted } from "@/lib/use-client-mounted";
 import { RoleSwitcher } from "./RoleSwitcher";
@@ -52,10 +52,11 @@ export function WizardHeader() {
   const total = progressSteps.length;
   const currentIndex = activeProgressIndex;
   const currentLabel = currentIndex >= 0 ? progressSteps[currentIndex]?.label : null;
-  const dashboardStep = dashboardStepForAccount(
+  const dashboardStep = resolveDashboardStep(
     state.accountIntent,
     state.nonprofitMemberships.length > 0,
     state.businessMemberships.length > 0,
+    step,
   );
   const hasDashboard =
     mounted &&
@@ -63,17 +64,30 @@ export function WizardHeader() {
       state.nonprofitMemberships.length > 0 ||
       state.businessMemberships.length > 0);
 
-  const HomeLogo = <SiteHeaderLogo onClick={() => goTo("website-landing")} />;
+  const handleBackToHome = () => {
+    stashDashboardReturn(step, state.accountIntent ?? roleHintFromStep(step));
+    goTo("website-landing");
+  };
+
+  const HomeLogo = <SiteHeaderLogo onClick={handleBackToHome} />;
 
   const BackToHome = (
-    <HeaderPillButton onClick={() => goTo("website-landing")}>
+    <HeaderPillButton onClick={handleBackToHome}>
       <ArrowLeft className="size-3.5" />
       Back to home
     </HeaderPillButton>
   );
 
   const BackToDashboard = hasDashboard ? (
-    <HeaderPillButton onClick={() => goTo(dashboardStep === "nonprofit-claim" || dashboardStep === "business-claim" ? "account-hub" : dashboardStep)}>
+    <HeaderPillButton
+      onClick={() =>
+        goTo(
+          dashboardStep === "nonprofit-claim" || dashboardStep === "business-claim"
+            ? "account-hub"
+            : dashboardStep,
+        )
+      }
+    >
       <ArrowLeft className="size-3.5" />
       Back to dashboard
     </HeaderPillButton>

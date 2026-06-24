@@ -105,20 +105,6 @@ const WHY_LOVE = [
   },
 ];
 
-const SAMPLE_RESULTS = [
-  {
-    title: "Headstrong Foundation + Sovana Bistro",
-    raised: 4820,
-    supporters: 132,
-    businesses: 3,
-  },
-  {
-    title: "West Chester Youth Lacrosse",
-    raised: 2915,
-    supporters: 87,
-    businesses: 2,
-  },
-];
 
 export function PublicLandingPage() {
   const { goTo } = useCampaign();
@@ -368,29 +354,41 @@ export function PublicLandingPage() {
           </div>
 
           <div className="grid gap-5 sm:grid-cols-2">
-            {SAMPLE_RESULTS.map((r) => (
+            {campaignsLoading ? (
+              <div className="col-span-full flex justify-center py-12">
+                <Loader2 className="size-8 animate-spin text-primary" />
+              </div>
+            ) : liveCampaigns.length === 0 ? (
+              <p className="col-span-full text-center text-sm text-muted-foreground">
+                Live campaign results will appear here as nonprofits launch on ForkUp.
+              </p>
+            ) : (
+              liveCampaigns.map((r) => (
               <div
-                key={r.title}
+                key={r.slug}
                 className="rounded-3xl border border-border bg-card p-7 shadow-sm"
               >
                 <h3 className="font-display text-xl font-semibold leading-tight tracking-tight text-foreground">
-                  {r.title}
+                  {r.name}
                 </h3>
+                <p className="mt-1 text-sm text-muted-foreground">{r.nonprofit}</p>
                 <p className="mt-4 font-display text-3xl font-semibold text-primary">
-                  {formatCurrency(r.raised)} <span className="text-base font-normal text-muted-foreground">raised</span>
+                  {formatCurrency(r.raised)}{" "}
+                  <span className="text-base font-normal text-muted-foreground">raised</span>
                 </p>
                 <div className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5">
                     <Users className="size-4" />
-                    {r.supporters} supporters
+                    {r.supportersGoing} supporters
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <Store className="size-4" />
-                    {r.businesses} participating businesses
+                    {r.participatingLocationCount} participating businesses
                   </span>
                 </div>
               </div>
-            ))}
+              ))
+            )}
           </div>
         </div>
       </section>

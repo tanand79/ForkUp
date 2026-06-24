@@ -3,19 +3,50 @@ import {
   dashboardStepForAccount,
   isCampaignAuthenticated,
   stashAuthReturnStep,
+  stashDashboardReturn,
   stepRequiresAuth,
   type AccountIntent,
 } from "@/lib/campaign-auth";
-import { locationUrl, pathForStep, stepFromLocation, stepToPath } from "@/lib/campaign-routes";
+import {
+  inviteReviewFromSearch,
+  locationUrl,
+  pathForStep,
+  pathForStepWithParams,
+  stepFromLocation,
+  stepToPath,
+  type StepQueryParams,
+} from "@/lib/campaign-routes";
 import { syncAuthSession, sessionMatchesState, buildSessionPatch, loadUserSession, persistUserSession } from "@/lib/auth-session";
 import type { UserRole } from "@/lib/user-roles";
 import { dashboardStepForRole } from "@/lib/user-roles";
 import { getAuthToken } from "@/lib/auth-storage";
 import { storyRequirementMet } from "@/lib/story-validation";
 import { assetSrc } from "@/lib/utils";
-import { suggestedBusinesses, type Business } from "@/data/businesses";
-import bizRestaurant from "@/assets/biz-restaurant.jpg";
-import bizCafe from "@/assets/biz-cafe.jpg";
+import { type Business } from "@/data/businesses";
+import {
+  hasLockedBusinessPartners,
+  lockedPartnerToBusiness,
+  stateFromBuilderCampaign,
+} from "@/lib/campaign-flow";
+import { createCampaign, fetchBuilderCampaign, fetchManageCampaigns, updateCampaign } from "@/lib/api";
+import { buildDraftSavePayload, canSaveDraftToServer } from "@/lib/builder-submit";
+import { subtractCalendarDays, toDateOnlyString } from "@/lib/date-only";
+import { invalidateNonprofitDashboardCache } from "@/lib/nonprofit-dashboard-cache";
+
+function businessesFromCatalog(s: CampaignState): Business[] {
+  return s.businessCatalog ?? [];
+}
+
+function computeSelectedBusinesses(s: CampaignState): Business[] {
+  const locked = (s.lockedBusinessPartners ?? []).map(lockedPartnerToBusiness);
+  const lockedIds = new Set(locked.map((b) => b.id));
+  const catalog = businessesFromCatalog(s);
+  const fromCatalog = catalog.filter(
+    (b) => s.selectedBusinessIds.includes(b.id) && !lockedIds.has(b.id),
+  );
+  const lockedSelected = locked.filter((b) => s.selectedBusinessIds.includes(b.id));
+  return [...lockedSelected, ...fromCatalog];
+}
 
 const DRAFT_KEY = "forkup-campaign-draft";
 
@@ -33,9 +64,18 @@ function isBuilderFlowStep(step: StepId): boolean {
 }
 
 /** Wizard steps for the selected fundraising methods (matches progress + checklist order). */
-export function builderFlowForState(state: Pick<CampaignState, "methods">): StepId[] {
-  const steps: StepId[] = ["methods", "details"];
-  if (state.methods.giveback) steps.push("businesses");
+export function builderFlowForState(
+  state: Pick<CampaignState, "methods" | "campaignOrigin" | "lockedBusinessPartners">,
+): StepId[] {
+  const steps: StepId[] = [];
+  if (state.campaignOrigin !== "business_invite") {
+    steps.push("methods");
+  }
+  steps.push("details");
+  const partnerLocked = hasLockedBusinessPartners(state);
+  const needsBusinessStep =
+    (state.methods.giveback || state.methods.guestBartending) && !partnerLocked;
+  if (needsBusinessStep) steps.push("businesses");
   steps.push("media", "review");
   return steps;
 }
@@ -73,26 +113,6 @@ function resolveResumeStep(state: CampaignState, lastStep: StepId): StepId {
 // preserved whenever Design Mode is OFF. Remove this whole mechanism before
 // going live.
 
-// Mock campaign data used by the temporary Design Mode prefill button.
-const MOCK_STATE_PATCH = {
-  title: "Support West Chester Youth Lacrosse",
-  startDate: "2026-06-11",
-  endDate: "2026-06-30",
-  invitationCloseDate: "2026-06-08",
-  description:
-    "West Chester Youth Lacrosse is raising funds to help offset travel expenses, tournament costs, and equipment so more players can participate this season.",
-  giveback: 15,
-  methods: { giveback: true, donations: true, guestBartending: true, ambassador: true },
-  logo: { id: "mock-logo", url: assetSrc(bizCafe), name: "mock-logo.jpg" },
-  cover: { id: "mock-cover", url: assetSrc(bizRestaurant), name: "mock-cover.jpg" },
-  images: [
-    { id: "mock-1", url: assetSrc(bizRestaurant), name: "mock-photo-1.jpg" },
-    { id: "mock-2", url: assetSrc(bizCafe), name: "mock-photo-2.jpg" },
-  ],
-  storyAccepted: true,
-} as const;
-
-
 interface CampaignDraft {
   state: CampaignState;
   lastStep: StepId;
@@ -127,6 +147,7 @@ function loadDraft(): CampaignDraft | null {
         methodTiming: savedState.methodTiming ?? {},
         fundsSupport: Array.isArray(savedState.fundsSupport) ? savedState.fundsSupport : [],
         selectedBusinessIds: Array.isArray(savedState.selectedBusinessIds) ? savedState.selectedBusinessIds : [],
+        businessCatalog: Array.isArray(savedState.businessCatalog) ? savedState.businessCatalog : [],
         businessStatuses: savedState.businessStatuses ?? {},
         invited: Array.isArray(savedState.invited)
           ? savedState.invited.map((b) => ({ ...b, status: b.status ?? "pending" }))
@@ -153,6 +174,10 @@ function loadDraft(): CampaignDraft | null {
           : savedState.businessProfile
             ? [savedState.businessProfile]
             : [],
+        campaignOrigin: savedState.campaignOrigin ?? "nonprofit",
+        lockedBusinessPartners: Array.isArray(savedState.lockedBusinessPartners)
+          ? savedState.lockedBusinessPartners
+          : [],
         // Always require the organizer to re-confirm launch terms on return.
         termsAccepted: false,
       },
@@ -289,6 +314,8 @@ export interface InvitedBusiness {
   // Capability flags this invited business supports. Inferred from its type at
   // invite time so it can only be matched to fundraising methods it supports.
   capabilities?: import("@/data/businesses").BusinessCapabilities;
+  /** True once this invite row exists in the API (prevents duplicate sends on save). */
+  persisted?: boolean;
 }
 
 export type AmbassadorRole =
@@ -384,6 +411,19 @@ export interface BusinessProfileState {
 
 export type OrganizerMode = "guided" | "advanced";
 
+export type CampaignOrigin = "nonprofit" | "business_invite";
+
+/** Business partner already committed when a business initiates the campaign. */
+export interface LockedBusinessPartner {
+  businessId: number;
+  locationId: number;
+  businessName: string;
+  locationLabel: string;
+  methodType: string;
+  givebackPercentage: number;
+  acceptanceStatus: "accepted";
+}
+
 export interface CampaignState {
   /** Active UI context — switchable without a separate login. */
   accountIntent: AccountIntent | null;
@@ -397,6 +437,10 @@ export interface CampaignState {
   nonprofitProfile: NonprofitProfileState | null;
   /** Active business for business dashboard */
   businessProfile: BusinessProfileState | null;
+  /** How this campaign was started — regulates which builder steps apply. */
+  campaignOrigin: CampaignOrigin;
+  /** Accepted business partners from a business-initiated invite (skip re-inviting). */
+  lockedBusinessPartners: LockedBusinessPartner[];
   campaignSlug: string | null;
   title: string;
   startDate: string;
@@ -420,6 +464,8 @@ export interface CampaignState {
   fundsSupport: string[];
   methods: SupportMethods;
   selectedBusinessIds: string[];
+  /** Businesses loaded from the API for the builder catalog (not mock data). */
+  businessCatalog: Business[];
   // Acceptance status for selected (curated) businesses, keyed by business id.
   // A selected business defaults to "pending" until explicitly accepted.
   businessStatuses: Record<string, BusinessInviteStatus>;
@@ -474,6 +520,8 @@ const initialState: CampaignState = {
   organizerMode: null,
   nonprofitProfile: null,
   businessProfile: null,
+  campaignOrigin: "nonprofit",
+  lockedBusinessPartners: [],
   campaignSlug: null,
   title: "",
   startDate: "",
@@ -487,6 +535,7 @@ const initialState: CampaignState = {
   fundsSupport: [],
   methods: { giveback: true, donations: true, guestBartending: false, ambassador: false },
   selectedBusinessIds: [],
+  businessCatalog: [],
   businessStatuses: {},
   invited: [],
   ambassadors: [],
@@ -584,7 +633,8 @@ export function computeChecklist(state: CampaignState): ChecklistItem[] {
         };
       }
       case "businesses": {
-        const count = state.selectedBusinessIds.length + state.invited.length;
+        const lockedCount = state.lockedBusinessPartners?.length ?? 0;
+        const count = state.selectedBusinessIds.length + state.invited.length + lockedCount;
         // Only blocking when Giveback is the ONLY method. With other methods
         // present, businesses can be invited while launch proceeds.
         const givebackOnly =
@@ -592,12 +642,20 @@ export function computeChecklist(state: CampaignState): ChecklistItem[] {
           !state.methods.donations &&
           !state.methods.ambassador &&
           !state.methods.guestBartending;
+        const partnerLocked = lockedCount > 0;
         return {
           id,
           label,
-          required: givebackOnly,
-          status: count > 0 ? "complete" : givebackOnly ? "notStarted" : "optional",
-          message: "Select or invite at least one business.",
+          required: givebackOnly && !partnerLocked,
+          status:
+            count > 0 || partnerLocked
+              ? "complete"
+              : givebackOnly
+                ? "notStarted"
+                : "optional",
+          message: partnerLocked
+            ? "Your business partner is already confirmed."
+            : "Select or invite at least one business.",
         };
       }
       case "media": {
@@ -689,11 +747,8 @@ export const DEFAULT_INVITATION_LEAD_DAYS = 7;
 
 /** Default acceptance deadline: 7 days before start. "" when no start date. */
 export function defaultInvitationCloseDate(startDate: string): string {
-  const start = dayStart(startDate);
-  if (start == null) return "";
-  const d = new Date(start);
-  d.setDate(d.getDate() - DEFAULT_INVITATION_LEAD_DAYS);
-  return d.toISOString().slice(0, 10);
+  if (!startDate) return "";
+  return subtractCalendarDays(startDate, DEFAULT_INVITATION_LEAD_DAYS);
 }
 
 /** Explicit deadline if set, otherwise the 7-days-before-start default. */
@@ -764,17 +819,21 @@ export function computeCampaignStage(
 function successTaskDueDate(startDate: string): string {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  const toISO = (d: Date) => d.toISOString().slice(0, 10);
-  if (!startDate) return toISO(today);
+  if (!startDate) return toDateOnlyString(today);
   const start = new Date(startDate + "T00:00:00");
   const fourteenBefore = new Date(start);
   fourteenBefore.setDate(fourteenBefore.getDate() - 14);
-  return fourteenBefore <= today ? toISO(today) : toISO(fourteenBefore);
+  return fourteenBefore <= today ? toDateOnlyString(today) : toDateOnlyString(fourteenBefore);
 }
+
+export type GoToOptions = {
+  statePatch?: Partial<CampaignState>;
+  query?: StepQueryParams;
+};
 
 interface CampaignContextValue {
   step: StepId;
-  goTo: (step: StepId) => void;
+  goTo: (step: StepId, options?: GoToOptions) => void;
   next: () => void;
   back: () => void;
   launchCampaign: () => void;
@@ -841,13 +900,17 @@ interface CampaignContextValue {
   nonprofitName: string;
   reset: () => void;
   hasDraft: boolean;
+  /** Reload draft campaigns from the API (single source of truth). */
+  refreshServerDrafts: () => Promise<void>;
+  /** Clear any legacy browser-only draft data. */
+  discardLocalDraft: (opts?: { slug?: string; force?: boolean }) => void;
   saveAndExit: () => void;
   resumeDraft: () => void;
+  resumeCampaignBuilder: (slug: string) => Promise<void>;
   startNewCampaign: () => void;
   // ⚠️ Temporary Design Mode — remove before production.
   designMode: boolean;
   toggleDesignMode: () => void;
-  prefillMock: () => void;
   // ⚠️ Design Mode only — force a lifecycle stage for previewing the dashboard.
   stageOverride: CampaignStage | null;
   setStageOverride: (s: CampaignStage | null) => void;
@@ -871,6 +934,7 @@ export function CampaignProvider({
   const sessionBootstrapped = useRef(false);
   const stepRef = useRef(step);
   const stateRef = useRef(state);
+  const draftSavePromiseRef = useRef<Promise<boolean> | null>(null);
 
   useEffect(() => {
     stepRef.current = step;
@@ -881,8 +945,6 @@ export function CampaignProvider({
   }, [state]);
 
   useEffect(() => {
-    setHasDraft(loadDraft() !== null);
-
     if (!getAuthToken()) {
       if (sessionBootstrapped.current) return;
       sessionBootstrapped.current = true;
@@ -953,24 +1015,65 @@ export function CampaignProvider({
 
   const toggleDesignMode = () => setDesignMode((v) => !v);
 
-  // Prefill required fields with mock data so we can jump to later steps.
-  const prefillMock = () =>
-    setState((prev) => ({
-      ...prev,
-      ...MOCK_STATE_PATCH,
-      methods: { ...prev.methods, ...MOCK_STATE_PATCH.methods },
-      images: [...MOCK_STATE_PATCH.images],
-    }));
-
-
-  const goTo = useCallback((s: StepId) => {
-    const leavingBuilder = isBuilderFlowStep(stepRef.current) && !isBuilderFlowStep(s);
-    if (leavingBuilder && persistDraft(stateRef.current, stepRef.current)) {
-      setHasDraft(true);
+  const refreshServerDrafts = useCallback(async () => {
+    const npId = stateRef.current.nonprofitProfile?.id;
+    if (!npId || !getAuthToken()) {
+      setHasDraft(false);
+      return;
     }
+    try {
+      const campaigns = await fetchManageCampaigns(npId);
+      setHasDraft(campaigns.some((c) => c.status === "draft"));
+    } catch {
+      setHasDraft(false);
+    }
+  }, []);
+
+  const persistDraftToServer = useCallback(async (): Promise<boolean> => {
+    const current = stateRef.current;
+    const np = current.nonprofitProfile;
+    if (!np?.id || !getAuthToken() || !canSaveDraftToServer(current)) {
+      return false;
+    }
+    const payload = buildDraftSavePayload(current, np, computeSelectedBusinesses(current));
+    if (!payload) return false;
+
+    if (draftSavePromiseRef.current) {
+      return draftSavePromiseRef.current;
+    }
+
+    const promise = (async () => {
+      try {
+        const slug = stateRef.current.campaignSlug;
+        const result = slug
+          ? await updateCampaign(slug, payload)
+          : await createCampaign(payload);
+        setState((prev) => ({
+          ...prev,
+          campaignSlug: result.slug,
+          invited: prev.invited.map((b) => ({ ...b, persisted: true })),
+        }));
+        setHasDraft(true);
+        invalidateNonprofitDashboardCache(np.id);
+        await refreshServerDrafts();
+        return true;
+      } catch {
+        return false;
+      } finally {
+        draftSavePromiseRef.current = null;
+      }
+    })();
+
+    draftSavePromiseRef.current = promise;
+    return promise;
+  }, [refreshServerDrafts]);
+
+  const navigateToStep = useCallback((s: StepId, query?: StepQueryParams) => {
     setStep(s);
     if (typeof window !== "undefined") {
-      const url = pathForStep(s, window.location.pathname, window.location.search);
+      const url = query
+        ? pathForStepWithParams(s, query, window.location.pathname, window.location.search)
+        : pathForStep(s, window.location.pathname, window.location.search);
       const current = locationUrl(window.location.pathname, window.location.search);
       if (current !== url || window.history.state?.step !== s) {
         window.history.pushState({ step: s }, "", url);
@@ -978,6 +1081,22 @@ export function CampaignProvider({
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
   }, []);
+
+  const goTo = useCallback(
+    (s: StepId, options?: GoToOptions) => {
+      if (options?.statePatch) {
+        setState((prev) => ({ ...prev, ...options.statePatch }));
+      }
+      const from = stepRef.current;
+      const leavingBuilder = isBuilderFlowStep(from) && !isBuilderFlowStep(s);
+      if (leavingBuilder) {
+        void persistDraftToServer().finally(() => navigateToStep(s, options?.query));
+        return;
+      }
+      navigateToStep(s, options?.query);
+    },
+    [persistDraftToServer, navigateToStep],
+  );
 
   // Keep the browser URL in sync with the active screen (back/forward + direct loads).
   useEffect(() => {
@@ -989,6 +1108,22 @@ export function CampaignProvider({
         window.location.search,
         window.history.state?.step,
       );
+      const from = stepRef.current;
+      if (isBuilderFlowStep(from) && !isBuilderFlowStep(next)) {
+        void persistDraftToServer().finally(() => {
+          setStep(next);
+          window.scrollTo({ top: 0, behavior: "auto" });
+        });
+        return;
+      }
+      if (next === "business-invite-flow") {
+        const { campaignSlug } = inviteReviewFromSearch(window.location.search);
+        if (campaignSlug) {
+          setState((prev) =>
+            prev.campaignSlug === campaignSlug ? prev : { ...prev, campaignSlug },
+          );
+        }
+      }
       setStep(next);
       window.scrollTo({ top: 0, behavior: "auto" });
     };
@@ -1001,7 +1136,7 @@ export function CampaignProvider({
 
     window.addEventListener("popstate", syncFromLocation);
     return () => window.removeEventListener("popstate", syncFromLocation);
-  }, [step]);
+  }, [step, persistDraftToServer]);
 
   // Campaign creation and nonprofit management require a signed-in account.
   useEffect(() => {
@@ -1015,38 +1150,80 @@ export function CampaignProvider({
     window.history.replaceState({ step: "auth-login" }, "", stepToPath("auth-login"));
   }, [step, designMode]);
 
-  // Persist the in-progress campaign so Save & Exit can return the user to
-  // their last step. The "start" screen is the entry point and is never the
-  // resume target.
-  const saveAndExit = () => {
-    const lastStep = step === "start" ? "methods" : step;
-    if (persistDraft(state, lastStep)) {
-      setHasDraft(true);
-    }
-    goTo(
-      dashboardStepForRole(
-        state.accountIntent ?? "supporter",
-        state.nonprofitMemberships.length > 0,
-        state.businessMemberships.length > 0,
-      ),
-    );
-  };
+  // Remember the last dashboard visited so "Back to dashboard" returns to the right role.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    stashDashboardReturn(step, state.accountIntent);
+  }, [step, state.accountIntent]);
 
-  const resumeDraft = () => {
-    const draft = loadDraft();
-    if (draft) {
-      setState(draft.state);
-      setResumedFromDraft(true);
-      setHasDraft(true);
-      if (!draft.state.organizerMode) {
-        goTo("choose-organizer-mode");
-      } else {
-        goTo(resolveResumeStep(draft.state, draft.lastStep));
+  const discardLocalDraft = useCallback((opts?: { slug?: string; force?: boolean }) => {
+    if (!opts?.force && opts?.slug) {
+      const draft = loadDraft();
+      const draftSlug = draft?.state?.campaignSlug ?? null;
+      const activeSlug = stateRef.current.campaignSlug;
+      if (draftSlug && draftSlug !== opts.slug && activeSlug !== opts.slug) {
+        return;
       }
-    } else {
-      goTo("choose-organizer-mode");
     }
-  };
+
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.removeItem(DRAFT_KEY);
+      } catch {
+        /* ignore storage errors */
+      }
+    }
+    setResumedFromDraft(false);
+    if (opts?.slug && stateRef.current.campaignSlug === opts.slug) {
+      setState((prev) => ({ ...prev, campaignSlug: null }));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!getAuthToken() || !state.nonprofitProfile?.id) {
+      setHasDraft(false);
+      return;
+    }
+    void refreshServerDrafts();
+  }, [state.nonprofitProfile?.id, refreshServerDrafts]);
+
+  // Auto-save draft progress while moving through the builder.
+  useEffect(() => {
+    if (!isBuilderFlowStep(step) || !canSaveDraftToServer(state)) return;
+    const timer = window.setTimeout(() => {
+      void persistDraftToServer();
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [
+    step,
+    state.methods,
+    state.title,
+    state.description,
+    state.startDate,
+    state.endDate,
+    state.campaignSlug,
+    persistDraftToServer,
+  ]);
+
+  const saveAndExit = useCallback(() => {
+    void (async () => {
+      const current = stateRef.current;
+      const saved = await persistDraftToServer();
+      if (saved) {
+        discardLocalDraft({ force: true });
+      } else if (isBuilderFlowStep(stepRef.current) && canSaveDraftToServer(current)) {
+        persistDraft(current, stepRef.current);
+        setHasDraft(true);
+      }
+      goTo(
+        dashboardStepForRole(
+          current.accountIntent ?? "supporter",
+          current.nonprofitMemberships.length > 0,
+          current.businessMemberships.length > 0,
+        ),
+      );
+    })();
+  }, [goTo, discardLocalDraft, persistDraftToServer]);
 
   const dismissResumed = () => setResumedFromDraft(false);
 
@@ -1059,22 +1236,63 @@ export function CampaignProvider({
       ...initialState,
       nonprofitProfile: prev.nonprofitProfile,
       organizerMode: prev.organizerMode,
+      nonprofitMemberships: prev.nonprofitMemberships,
+      businessMemberships: prev.businessMemberships,
+      accountIntent: prev.accountIntent,
       title: prev.nonprofitProfile
         ? `Support ${prev.nonprofitProfile.organizationName}`
         : "",
     }));
-    setHasDraft(false);
-    setResumedFromDraft(false);
-    if (typeof window !== "undefined") {
-      try {
-        window.localStorage.removeItem(DRAFT_KEY);
-      } catch {
-        /* ignore storage errors */
-      }
-    }
+    discardLocalDraft({ force: true });
+    void refreshServerDrafts();
     goTo("choose-organizer-mode");
   };
 
+
+  const resumeCampaignBuilder = useCallback(
+    async (slug: string) => {
+      const data = await fetchBuilderCampaign(slug);
+      const patch = stateFromBuilderCampaign(data);
+      setState((prev) => ({
+        ...prev,
+        ...patch,
+        nonprofitProfile: prev.nonprofitProfile,
+        nonprofitMemberships: prev.nonprofitMemberships,
+        organizerMode: prev.organizerMode ?? "guided",
+        accountIntent: "nonprofit",
+      }));
+      setResumedFromDraft(true);
+      const merged = { ...stateRef.current, ...patch };
+      goTo(firstIncompleteStep(merged));
+    },
+    [goTo],
+  );
+
+  const resumeDraft = useCallback(() => {
+    void (async () => {
+      const slug = stateRef.current.campaignSlug;
+      if (slug) {
+        await resumeCampaignBuilder(slug);
+        return;
+      }
+      const npId = stateRef.current.nonprofitProfile?.id;
+      if (!npId) {
+        goTo("choose-organizer-mode");
+        return;
+      }
+      try {
+        const campaigns = await fetchManageCampaigns(npId);
+        const draft = campaigns.find((c) => c.status === "draft");
+        if (draft) {
+          await resumeCampaignBuilder(draft.slug);
+          return;
+        }
+      } catch {
+        /* fall through */
+      }
+      goTo("choose-organizer-mode");
+    })();
+  }, [goTo, resumeCampaignBuilder]);
 
   // The wizard flow focuses on creating and launching the campaign. Campaign
   // Basics (details) comes before business selection so invitations have
@@ -1082,7 +1300,12 @@ export function CampaignProvider({
   // Guest Bartending Event is enabled (both need a participating location).
   // Guest Bartender and Ambassador activation happen AFTER launch in the
   // Campaign Success Dashboard — they are no longer builder steps.
-  const flow = useMemo<StepId[]>(() => builderFlowForState(state), [state.methods.giveback]);
+  const flow = useMemo<StepId[]>(() => builderFlowForState(state), [
+    state.methods.giveback,
+    state.methods.guestBartending,
+    state.campaignOrigin,
+    state.lockedBusinessPartners,
+  ]);
 
   // The progress indicator is built from the active flow so the step count
   // updates dynamically with the chosen support methods.
@@ -1366,21 +1589,26 @@ export function CampaignProvider({
   const reset = () => {
     setState(initialState);
     setStep("start");
-    if (typeof window !== "undefined") {
-      try {
-        window.localStorage.removeItem(DRAFT_KEY);
-      } catch {
-        /* ignore */
-      }
-    }
-    setHasDraft(false);
+    discardLocalDraft({ force: true });
+    void refreshServerDrafts();
   };
 
-
-  const selectedBusinesses = useMemo(
-    () => suggestedBusinesses.filter((b) => state.selectedBusinessIds.includes(b.id)),
-    [state.selectedBusinessIds],
+  const lockedBusinessCards = useMemo(
+    () => (state.lockedBusinessPartners ?? []).map(lockedPartnerToBusiness),
+    [state.lockedBusinessPartners],
   );
+
+  const selectedBusinesses = useMemo(() => {
+    const lockedIds = new Set(lockedBusinessCards.map((b) => b.id));
+    const catalog = businessesFromCatalog(state);
+    const fromCatalog = catalog.filter(
+      (b) => state.selectedBusinessIds.includes(b.id) && !lockedIds.has(b.id),
+    );
+    const lockedSelected = lockedBusinessCards.filter((b) =>
+      state.selectedBusinessIds.includes(b.id),
+    );
+    return [...lockedSelected, ...fromCatalog];
+  }, [state.selectedBusinessIds, state.businessCatalog, lockedBusinessCards]);
 
   const hasAnyMethod =
     state.methods.giveback || state.methods.donations || state.methods.guestBartending || state.methods.ambassador;
@@ -1414,13 +1642,21 @@ export function CampaignProvider({
   const rosterLocked = invitationWindowClosed;
   // Confirmed participants only (accepted) — the official public-facing roster.
   const participatingBusinesses = useMemo(
-    () =>
-      suggestedBusinesses.filter(
+    () => {
+      const lockedIds = new Set(lockedBusinessCards.map((b) => b.id));
+      const catalog = businessesFromCatalog(state);
+      const fromCatalog = catalog.filter(
         (b) =>
           state.selectedBusinessIds.includes(b.id) &&
-          state.businessStatuses[b.id] === "accepted",
-      ),
-    [state.selectedBusinessIds, state.businessStatuses],
+          state.businessStatuses[b.id] === "accepted" &&
+          !lockedIds.has(b.id),
+      );
+      const lockedAccepted = lockedBusinessCards.filter(
+        (b) => state.businessStatuses[b.id] === "accepted",
+      );
+      return [...lockedAccepted, ...fromCatalog];
+    },
+    [state.selectedBusinessIds, state.businessStatuses, state.businessCatalog, lockedBusinessCards],
   );
   const participatingInvited = useMemo(
     () => state.invited.filter((b) => b.status === "accepted"),
@@ -1481,12 +1717,14 @@ export function CampaignProvider({
     nonprofitName: state.nonprofitProfile?.organizationName ?? "",
     reset,
     hasDraft,
+    refreshServerDrafts,
+    discardLocalDraft,
     saveAndExit,
     resumeDraft,
+    resumeCampaignBuilder,
     startNewCampaign,
     designMode,
     toggleDesignMode,
-    prefillMock,
     campaignStage,
     effectiveInvitationCloseDate: effectiveCloseDate,
     invitationWindowClosed,

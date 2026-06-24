@@ -14,8 +14,9 @@ import {
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useCampaign } from "@/lib/campaign-context";
+import { stateFromBusinessInvite } from "@/lib/campaign-flow";
 import { syncAuthSession } from "@/lib/auth-session";
-import { stashRoleHint } from "@/lib/campaign-auth";
+import { stashAuthReturnStep, stashRoleHint } from "@/lib/campaign-auth";
 import { getAuthToken } from "@/lib/auth-storage";
 import {
   acceptNonprofitCampaignInvite,
@@ -641,19 +642,13 @@ export function NonprofitAcceptsInvite() {
         contactName: invite.nonprofit.name,
         contactEmail: invite.nonprofit.email ?? "",
       });
-      update({
-        campaignSlug: result.campaignSlug,
-        title: invite.campaign.name,
-        description: invite.campaign.story,
-        startDate: invite.campaign.startDate ?? "",
-        endDate: invite.campaign.endDate ?? "",
-        methods: {
-          giveback: ["dine_and_donate", "shop_and_donate", "service_giveback"].includes(invite.method.type),
-          donations: false,
-          guestBartending: invite.method.type === "guest_bartending_event",
-          ambassador: false,
-        },
-      });
+      update(stateFromBusinessInvite(invite, result.campaignSlug));
+      try {
+        window.localStorage.removeItem("forkup-campaign-draft");
+      } catch {
+        /* ignore */
+      }
+      stashRoleHint("nonprofit");
       setDone("accepted");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to accept");
@@ -692,13 +687,29 @@ export function NonprofitAcceptsInvite() {
   }
 
   if (done === "accepted") {
+    const continueSetup = () => {
+      stashAuthReturnStep("details");
+      if (!getAuthToken()) {
+        goTo("auth-login");
+        return;
+      }
+      goTo("details");
+    };
+
     return (
       <main className="mx-auto max-w-lg px-5 py-10 text-center">
         <CheckCircle2 className="mx-auto size-12 text-primary" />
-        <h1 className="mt-4 text-2xl font-extrabold">Invitation accepted</h1>
-        <p className="mt-2 text-sm text-muted-foreground">Continue in the campaign builder to finish details and launch.</p>
-        <button type="button" onClick={() => goTo("methods")} className="mt-6 inline-flex items-center gap-2 rounded-full bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground">
-          Continue to builder <ArrowRight className="size-4" />
+        <h1 className="mt-4 text-2xl font-extrabold">Partnership confirmed</h1>
+        <p className="mt-2 text-sm text-muted-foreground">
+          <strong>{invite?.business.name}</strong> is already set as your business partner. Finish your
+          campaign details, add photos, and launch when you&apos;re ready.
+        </p>
+        <button
+          type="button"
+          onClick={continueSetup}
+          className="mt-6 inline-flex items-center gap-2 rounded-full bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground"
+        >
+          Continue setup <ArrowRight className="size-4" />
         </button>
       </main>
     );

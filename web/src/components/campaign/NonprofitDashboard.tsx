@@ -12,19 +12,32 @@ import {
   CheckCircle2,
   Loader2,
   Settings2,
+  Trash2,
   type LucideIcon,
 } from "lucide-react";
 import { useCampaign } from "@/lib/campaign-context";
 import { loadUserSession } from "@/lib/auth-session";
 import { getAuthToken } from "@/lib/auth-storage";
+import { useClientMounted } from "@/lib/use-client-mounted";
 import {
+  deleteManageCampaign,
   fetchManageCampaigns,
+  fetchNonprofitPartnerUpdates,
   fetchNonprofitPendingInvites,
+  publishCampaignNow,
   type ManageCampaignSummary,
+  type NonprofitPartnerUpdate,
   type NonprofitPendingInvite,
 } from "@/lib/api";
-
-type CampaignTab = "active" | "drafts" | "completed";
+import {
+  resolveDashboardDrafts,
+  type CampaignTab,
+} from "@/lib/nonprofit-dashboard-campaigns";
+import {
+  invalidateNonprofitDashboardCache,
+  readNonprofitDashboardCache,
+  writeNonprofitDashboardCache,
+} from "@/lib/nonprofit-dashboard-cache";
 
 type StatusTone = "live" | "draft" | "completed";
 
@@ -33,18 +46,6 @@ const STATUS_TONE: Record<StatusTone, string> = {
   draft: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300",
   completed: "bg-secondary text-secondary-foreground",
 };
-
-const dashboardCache = new Map<
-  number,
-  { campaigns: ManageCampaignSummary[]; invites: NonprofitPendingInvite[]; at: number }
->();
-const CACHE_MS = 60_000;
-
-function readCache(nonprofitId: number) {
-  const hit = dashboardCache.get(nonprofitId);
-  if (!hit || Date.now() - hit.at > CACHE_MS) return null;
-  return hit;
-}
 
 function formatDateRange(start: string | null, end: string | null): string | undefined {
   const fmt = (d: string) =>
@@ -65,24 +66,24 @@ function statusTone(status: string): StatusTone {
   return "draft";
 }
 
-function statusLabel(status: string): string {
+function statusLabel(status: string, startDate?: string | null): string {
+  if (status === "ready_to_launch" && startDate) {
+    const start = new Date(`${String(startDate).slice(0, 10)}T00:00:00`);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    if (start.getTime() > today.getTime()) {
+      return `Scheduled · ${start.toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
+    }
+  }
   const labels: Record<string, string> = {
     live: "Live",
     draft: "Draft",
     invitation_phase: "Inviting businesses",
-    ready_to_launch: "Ready to launch",
+    ready_to_launch: "Scheduled",
     closed: "Completed",
     settlement: "Settlement",
   };
   return labels[status] ?? status;
-}
-
-function tabForStatus(status: string): CampaignTab {
-  if (status === "live" || status === "invitation_phase" || status === "ready_to_launch") {
-    return "active";
-  }
-  if (status === "closed" || status === "settlement") return "completed";
-  return "drafts";
 }
 
 function StatusPill({ label, tone }: { label: string; tone: StatusTone }) {
@@ -105,22 +106,104 @@ function accountDisplayName(): string | null {
 export function NonprofitDashboard() {
   const {
     goTo,
-    resumeDraft,
+    resumeCampaignBuilder,
     nonprofitName,
     state,
     update,
-    hasDraft,
+    discardLocalDraft,
+    refreshServerDrafts,
     startNewCampaign,
   } = useCampaign();
   const [tab, setTab] = useState<CampaignTab>("active");
   const [campaigns, setCampaigns] = useState<ManageCampaignSummary[]>([]);
   const [pendingInvites, setPendingInvites] = useState<NonprofitPendingInvite[]>([]);
+  const [partnerUpdates, setPartnerUpdates] = useState<NonprofitPartnerUpdate[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [publishingSlug, setPublishingSlug] = useState<string | null>(null);
+  const [deletingSlug, setDeletingSlug] = useState<string | null>(null);
 
   const nonprofitId = state.nonprofitProfile?.id;
-  const isSignedIn = Boolean(getAuthToken());
-  const accountName = accountDisplayName();
+
+  const refreshCampaigns = useCallback(() => {
+    if (!nonprofitId) return;
+    invalidateNonprofitDashboardCache(nonprofitId);
+    setLoading(true);
+    void fetchManageCampaigns(nonprofitId)
+      .then((camps) => {
+        setCampaigns(camps);
+        setLoading(false);
+        void refreshServerDrafts();
+        void fetchNonprofitPendingInvites(nonprofitId)
+          .then((invites) => {
+            setPendingInvites(invites);
+            writeNonprofitDashboardCache(nonprofitId, { campaigns: camps, invites });
+          })
+          .catch(() => setPendingInvites([]));
+        void fetchNonprofitPartnerUpdates(nonprofitId)
+          .then(setPartnerUpdates)
+          .catch(() => setPartnerUpdates([]));
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : "Failed to load campaigns");
+        setLoading(false);
+      });
+  }, [nonprofitId, refreshServerDrafts]);
+
+  const publishNow = useCallback(
+    async (slug: string) => {
+      setPublishingSlug(slug);
+      setError(null);
+      try {
+        await publishCampaignNow(slug);
+        refreshCampaigns();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to publish campaign");
+      } finally {
+        setPublishingSlug(null);
+      }
+    },
+    [refreshCampaigns],
+  );
+
+  const deleteCampaign = useCallback(
+    async (campaign: ManageCampaignSummary) => {
+      const tabLabel = tab === "active" ? "active" : tab === "completed" ? "completed" : "draft";
+      const liveWarning =
+        campaign.status === "live" || campaign.status === "invitation_phase"
+          ? " This campaign is live or in progress."
+          : "";
+      const message = `Delete "${campaign.name}"? This ${tabLabel} campaign and all related data will be permanently removed.${liveWarning}`;
+      if (!window.confirm(message)) return;
+
+      setDeletingSlug(campaign.slug);
+      setError(null);
+      try {
+        await deleteManageCampaign(campaign.slug);
+        setCampaigns((prev) => prev.filter((c) => c.slug !== campaign.slug));
+        if (nonprofitId) {
+          const cached = readNonprofitDashboardCache(nonprofitId);
+          if (cached) {
+            writeNonprofitDashboardCache(nonprofitId, {
+              campaigns: cached.campaigns.filter((c) => c.slug !== campaign.slug),
+              invites: cached.invites,
+            });
+          }
+        }
+        discardLocalDraft({ slug: campaign.slug, force: true });
+        await refreshServerDrafts();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to delete campaign");
+      } finally {
+        setDeletingSlug(null);
+      }
+    },
+    [tab, nonprofitId, discardLocalDraft, refreshServerDrafts],
+  );
+
+  const mounted = useClientMounted();
+  const isSignedIn = mounted && Boolean(getAuthToken());
+  const accountName = mounted ? accountDisplayName() : null;
   const orgName = nonprofitName || state.nonprofitProfile?.organizationName || "Your organization";
   const greetingName =
     accountName ?? (state.nonprofitProfile?.contactName?.trim() || orgName);
@@ -129,47 +212,47 @@ export function NonprofitDashboard() {
     if (!nonprofitId) {
       setCampaigns([]);
       setPendingInvites([]);
+      setPartnerUpdates([]);
       setLoading(false);
       setError(null);
       return;
     }
 
-    const cached = readCache(nonprofitId);
+    const cached = readNonprofitDashboardCache(nonprofitId);
     if (cached) {
       setCampaigns(cached.campaigns);
       setPendingInvites(cached.invites);
       setLoading(false);
-      setError(null);
-      return;
+    } else {
+      setLoading(true);
     }
+    setError(null);
 
     let cancelled = false;
-    setLoading(true);
-    setError(null);
 
     void fetchManageCampaigns(nonprofitId)
       .then((camps) => {
         if (cancelled) return;
         setCampaigns(camps);
         setLoading(false);
-        dashboardCache.set(nonprofitId, {
-          campaigns: camps,
-          invites: [],
-          at: Date.now(),
-        });
+        void refreshServerDrafts();
+        writeNonprofitDashboardCache(nonprofitId, { campaigns: camps, invites: [] });
 
         void fetchNonprofitPendingInvites(nonprofitId)
           .then((invites) => {
             if (cancelled) return;
             setPendingInvites(invites);
-            dashboardCache.set(nonprofitId, {
-              campaigns: camps,
-              invites,
-              at: Date.now(),
-            });
+            writeNonprofitDashboardCache(nonprofitId, { campaigns: camps, invites });
           })
           .catch(() => {
             if (!cancelled) setPendingInvites([]);
+          });
+        void fetchNonprofitPartnerUpdates(nonprofitId)
+          .then((updates) => {
+            if (!cancelled) setPartnerUpdates(updates);
+          })
+          .catch(() => {
+            if (!cancelled) setPartnerUpdates([]);
           });
       })
       .catch((err) => {
@@ -181,45 +264,84 @@ export function NonprofitDashboard() {
     return () => {
       cancelled = true;
     };
-  }, [nonprofitId]);
+  }, [nonprofitId, refreshServerDrafts]);
+
+  useEffect(() => {
+    if (!nonprofitId) return;
+    const refresh = () => {
+      invalidateNonprofitDashboardCache(nonprofitId);
+      void fetchManageCampaigns(nonprofitId)
+        .then((camps) => {
+          setCampaigns(camps);
+          writeNonprofitDashboardCache(nonprofitId, {
+            campaigns: camps,
+            invites: pendingInvites,
+          });
+        })
+        .catch(() => {});
+      void fetchNonprofitPartnerUpdates(nonprofitId)
+        .then(setPartnerUpdates)
+        .catch(() => setPartnerUpdates([]));
+    };
+    window.addEventListener("forkup-partner-invitation-updated", refresh);
+    return () => window.removeEventListener("forkup-partner-invitation-updated", refresh);
+  }, [nonprofitId, pendingInvites]);
 
   const openCampaign = useCallback(
-    (slug: string, step: "dashboard" | "reporting" = "dashboard") => {
+    (slug: string, step: "dashboard" | "reporting" | "builder" = "dashboard") => {
+      if (step === "builder") {
+        void resumeCampaignBuilder(slug).catch((err) => {
+          setError(err instanceof Error ? err.message : "Failed to open campaign setup");
+        });
+        return;
+      }
       update({ campaignSlug: slug });
       goTo(step);
     },
-    [update, goTo],
+    [update, goTo, resumeCampaignBuilder],
   );
 
-  const grouped = useMemo(() => {
-    const active: ManageCampaignSummary[] = [];
-    const drafts: ManageCampaignSummary[] = [];
-    const completed: ManageCampaignSummary[] = [];
-    for (const c of campaigns) {
-      tabForStatus(c.status) === "active"
-        ? active.push(c)
-        : tabForStatus(c.status) === "completed"
-          ? completed.push(c)
-          : drafts.push(c);
-    }
-    return { active, drafts, completed };
-  }, [campaigns]);
+  const { grouped, draftItems, draftCount } = useMemo(
+    () => resolveDashboardDrafts(campaigns),
+    [campaigns],
+  );
+
+  useEffect(() => {
+    if (loading) return;
+    if (tab !== "active") return;
+    if (grouped.active.length > 0) return;
+    if (draftCount > 0) setTab("drafts");
+  }, [loading, tab, grouped.active.length, draftCount]);
+
+  const changesRequested = useMemo(
+    () => partnerUpdates.filter((p) => p.acceptanceStatus === "changes_requested"),
+    [partnerUpdates],
+  );
+
+  const awaitingPartners = useMemo(
+    () =>
+      partnerUpdates.filter((p) =>
+        ["invited", "pending"].includes(p.acceptanceStatus),
+      ),
+    [partnerUpdates],
+  );
 
   const summary = useMemo(
     () => [
       { label: "Active Campaigns", value: String(grouped.active.length), icon: PlayCircle },
-      { label: "Draft Campaigns", value: String(grouped.drafts.length), icon: ClipboardList },
+      { label: "Draft Campaigns", value: String(draftCount), icon: ClipboardList },
       {
         label: "Pending Invites",
-        value: String(pendingInvites.length),
+        value: String(pendingInvites.length + partnerUpdates.length),
         icon: Store,
       },
     ],
-    [grouped, pendingInvites.length],
+    [grouped.active.length, draftCount, pendingInvites.length],
   );
 
   const nextSteps = useMemo(() => {
     const items: {
+      id: string;
       icon: LucideIcon;
       campaign: string;
       label: string;
@@ -229,6 +351,7 @@ export function NonprofitDashboard() {
 
     for (const inv of pendingInvites.slice(0, 2)) {
       items.push({
+        id: `pending-invite-${inv.id}`,
         icon: Store,
         campaign: inv.campaignName,
         label: `${inv.businessName} invited you to ${inv.methodName}`,
@@ -239,13 +362,36 @@ export function NonprofitDashboard() {
       });
     }
 
-    if (hasDraft && items.length < 3) {
+    for (const partnerUpdate of changesRequested.slice(0, 2)) {
+      if (items.length >= 3) break;
       items.push({
-        icon: ClipboardList,
-        campaign: "Your campaign draft",
-        label: "Finish your in-progress campaign setup",
-        cta: "Continue setup",
-        action: () => resumeDraft(),
+        id: `changes-${partnerUpdate.id}`,
+        icon: Store,
+        campaign: partnerUpdate.campaignName,
+        label: `${partnerUpdate.businessName} requested changes to your invitation`,
+        cta: "Review changes",
+        action: () => {
+          goTo("business-invite-flow", {
+            statePatch: { campaignSlug: partnerUpdate.campaignSlug },
+            query: {
+              campaign: partnerUpdate.campaignSlug,
+              invitation: String(partnerUpdate.id),
+            },
+          });
+        },
+      });
+    }
+
+    for (const partnerUpdate of awaitingPartners.slice(0, 2)) {
+      if (items.length >= 3) break;
+      if (changesRequested.some((c) => c.campaignSlug === partnerUpdate.campaignSlug)) continue;
+      items.push({
+        id: `awaiting-${partnerUpdate.id}`,
+        icon: Store,
+        campaign: partnerUpdate.campaignName,
+        label: `Waiting on ${partnerUpdate.businessName} to accept your invitation`,
+        cta: "Track partners",
+        action: () => openCampaign(partnerUpdate.campaignSlug, "dashboard"),
       });
     }
 
@@ -254,32 +400,139 @@ export function NonprofitDashboard() {
     );
     if (preLaunch && items.length < 3) {
       items.push({
+        id: `prelaunch-${preLaunch.slug}`,
         icon: Megaphone,
         campaign: preLaunch.name,
         label:
           preLaunch.status === "invitation_phase"
             ? "Waiting on business partners to accept"
-            : "Campaign is ready — it will appear publicly when live",
-        cta: preLaunch.status === "invitation_phase" ? "Track partners" : "Open campaign",
-        action: () => openCampaign(preLaunch.slug, "dashboard"),
+            : `Scheduled for ${formatDateRange(preLaunch.startDate, preLaunch.endDate) ?? "start date"} — publish early or wait`,
+        cta: preLaunch.status === "invitation_phase" ? "Track partners" : "Go live now",
+        action: () =>
+          preLaunch.status === "invitation_phase"
+            ? openCampaign(preLaunch.slug, "dashboard")
+            : void publishNow(preLaunch.slug),
       });
     }
 
-    const draftCamp = grouped.drafts[0];
-    if (draftCamp && items.length < 3) {
+    for (const draft of draftItems) {
+      if (items.length >= 3) break;
       items.push({
-        icon: Megaphone,
-        campaign: draftCamp.name,
+        id: `draft-${draft.campaign.slug}`,
+        icon: ClipboardList,
+        campaign: draft.campaign.name,
         label: "Complete campaign details and launch",
         cta: "Open draft",
-        action: () => openCampaign(draftCamp.slug, "dashboard"),
+        action: () => openCampaign(draft.campaign.slug, "builder"),
       });
     }
 
     return items.slice(0, 3);
-  }, [pendingInvites, hasDraft, grouped.drafts, grouped.active, resumeDraft, goTo, openCampaign]);
+  }, [pendingInvites, partnerUpdates, changesRequested, awaitingPartners, draftItems, grouped.active, openCampaign, publishNow, update, goTo]);
 
-  const cards = grouped[tab];
+  const renderCampaignCard = (
+    c: ManageCampaignSummary,
+    options: { isDraftTab: boolean; isCompleted: boolean },
+  ) => {
+    const tone = statusTone(c.status);
+    const dates = formatDateRange(c.startDate, c.endDate);
+    return (
+      <div key={c.slug} className="flex flex-col rounded-2xl border border-border bg-card p-5">
+        <div className="flex items-start justify-between gap-3">
+          <h3 className="font-display text-base font-bold leading-snug">{c.name}</h3>
+          <div className="flex shrink-0 items-center gap-2">
+            <StatusPill label={statusLabel(c.status, c.startDate)} tone={tone} />
+            <button
+              type="button"
+              aria-label={`Delete ${c.name}`}
+              disabled={deletingSlug === c.slug || publishingSlug === c.slug}
+              onClick={() => void deleteCampaign(c)}
+              className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+            >
+              {deletingSlug === c.slug ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <Trash2 className="size-4" />
+              )}
+            </button>
+          </div>
+        </div>
+        {dates && (
+          <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+            <CalendarClock className="size-3.5" />
+            {dates}
+          </p>
+        )}
+        {(c.partnersInvited ?? 0) > 0 && (
+          <p className="mt-2 text-xs text-muted-foreground">
+            Business partners: {c.partnersInvited} invited
+            {(c.partnersPending ?? 0) > 0 ? ` · ${c.partnersPending} awaiting` : ""}
+            {(c.partnersChangesRequested ?? 0) > 0
+              ? ` · ${c.partnersChangesRequested} requested changes`
+              : ""}
+          </p>
+        )}
+        <p className="mt-3 text-sm">
+          <span className="text-muted-foreground">Raised: </span>
+          <span className="font-extrabold text-primary">${Number(c.raised).toLocaleString()}</span>
+          {c.goal > 0 && (
+            <span className="text-muted-foreground">
+              {" "}
+              / ${Number(c.goal).toLocaleString()} goal
+            </span>
+          )}
+        </p>
+        {c.status === "ready_to_launch" && (
+          <p className="mt-2 text-xs text-muted-foreground">
+            Setup is complete. Your campaign will appear in the public directory on the start date,
+            or you can publish it now.
+          </p>
+        )}
+        <div className="mt-4 flex flex-wrap gap-2">
+          {c.status === "ready_to_launch" && (
+            <button
+              type="button"
+              disabled={publishingSlug === c.slug}
+              onClick={() => void publishNow(c.slug)}
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full bg-primary px-5 text-sm font-semibold text-primary-foreground transition-all hover:bg-primary-dark active:scale-95 disabled:opacity-60"
+            >
+              {publishingSlug === c.slug ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <>
+                  Go live now <ArrowRight className="size-4" />
+                </>
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() =>
+              openCampaign(
+                c.slug,
+                options.isDraftTab ? "builder" : options.isCompleted ? "reporting" : "dashboard",
+              )
+            }
+            className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-full px-5 text-sm font-semibold transition-all active:scale-95 ${
+              c.status === "ready_to_launch"
+                ? "border border-border bg-card font-semibold text-foreground hover:bg-secondary"
+                : "bg-primary text-primary-foreground hover:bg-primary-dark"
+            }`}
+          >
+            {options.isDraftTab
+              ? "Continue setup"
+              : options.isCompleted
+                ? "View results"
+                : "View dashboard"}{" "}
+            <ArrowRight className="size-4" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const tabIsEmpty =
+    tab === "drafts" ? draftItems.length === 0 : grouped[tab].length === 0;
 
   if (!nonprofitId) {
     return (
@@ -363,7 +616,9 @@ export function NonprofitDashboard() {
         <>
           {pendingInvites.length > 0 && (
             <section className="animate-rise mt-8 rounded-3xl border border-primary/30 bg-primary/5 p-6">
-              <h2 className="font-display text-lg font-bold tracking-tight">Business invitations</h2>
+              <h2 className="font-display text-lg font-bold tracking-tight">
+                Invitations from businesses
+              </h2>
               <ul className="mt-4 space-y-3">
                 {pendingInvites.map((inv) => (
                   <li
@@ -388,6 +643,62 @@ export function NonprofitDashboard() {
             </section>
           )}
 
+          {partnerUpdates.length > 0 && (
+            <section className="animate-rise mt-8 rounded-3xl border border-amber-500/30 bg-amber-500/5 p-6">
+              <h2 className="font-display text-lg font-bold tracking-tight">
+                Business partner updates
+              </h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Track invitations you sent and respond when a business requests changes.
+              </p>
+              <ul className="mt-4 space-y-3">
+                {partnerUpdates.map((p) => (
+                  <li
+                    key={`${p.campaignSlug}-${p.id}`}
+                    className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold">{p.businessName}</p>
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        {p.campaignName} · {p.methodName} · {p.givebackPercentage}% giveback
+                      </p>
+                      {p.acceptanceStatus === "changes_requested" && p.changeRequestMessage && (
+                        <p className="mt-2 text-sm text-amber-800 dark:text-amber-300">
+                          &ldquo;{p.changeRequestMessage}&rdquo;
+                        </p>
+                      )}
+                      <p className="mt-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        {p.acceptanceStatus === "changes_requested"
+                          ? "Changes requested"
+                          : "Awaiting acceptance"}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (p.acceptanceStatus === "changes_requested") {
+                          goTo("business-invite-flow", {
+                            statePatch: { campaignSlug: p.campaignSlug },
+                            query: {
+                              campaign: p.campaignSlug,
+                              invitation: String(p.id),
+                            },
+                          });
+                        } else {
+                          openCampaign(p.campaignSlug, "dashboard");
+                        }
+                      }}
+                      className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground"
+                    >
+                      {p.acceptanceStatus === "changes_requested" ? "Review changes" : "View campaign"}{" "}
+                      <ArrowRight className="size-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
           <section className="animate-rise mt-8 rounded-3xl border border-border bg-card p-6">
             <h2 className="font-display text-lg font-bold tracking-tight">Next Steps</h2>
             {nextSteps.length > 0 ? (
@@ -396,7 +707,7 @@ export function NonprofitDashboard() {
                   const Icon = item.icon;
                   return (
                     <div
-                      key={item.campaign + item.label}
+                      key={item.id}
                       className="flex flex-col rounded-2xl border border-border bg-background p-4"
                     >
                       <span className="flex size-9 items-center justify-center rounded-full bg-primary/10 text-primary">
@@ -430,7 +741,10 @@ export function NonprofitDashboard() {
                 {(
                   [
                     { id: "active" as const, label: "Active" },
-                    { id: "drafts" as const, label: "Drafts" },
+                    {
+                      id: "drafts" as const,
+                      label: draftCount > 0 ? `Drafts (${draftCount})` : "Drafts",
+                    },
                     { id: "completed" as const, label: "Completed" },
                   ] as const
                 ).map((t) => (
@@ -451,46 +765,17 @@ export function NonprofitDashboard() {
             </div>
 
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              {cards.map((c) => {
-                const tone = statusTone(c.status);
-                const dates = formatDateRange(c.startDate, c.endDate);
-                const isCompleted = tone === "completed";
-                return (
-                  <div key={c.slug} className="flex flex-col rounded-2xl border border-border bg-card p-5">
-                    <div className="flex items-start justify-between gap-3">
-                      <h3 className="font-display text-base font-bold leading-snug">{c.name}</h3>
-                      <StatusPill label={statusLabel(c.status)} tone={tone} />
-                    </div>
-                    {dates && (
-                      <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
-                        <CalendarClock className="size-3.5" />
-                        {dates}
-                      </p>
-                    )}
-                    <p className="mt-3 text-sm">
-                      <span className="text-muted-foreground">Raised: </span>
-                      <span className="font-extrabold text-primary">
-                        ${Number(c.raised).toLocaleString()}
-                      </span>
-                      {c.goal > 0 && (
-                        <span className="text-muted-foreground">
-                          {" "}
-                          / ${Number(c.goal).toLocaleString()} goal
-                        </span>
-                      )}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => openCampaign(c.slug, isCompleted ? "reporting" : "dashboard")}
-                      className="mt-4 inline-flex h-10 items-center justify-center gap-1.5 self-start rounded-full bg-primary px-5 text-sm font-semibold text-primary-foreground transition-all hover:bg-primary-dark active:scale-95"
-                    >
-                      {isCompleted ? "View results" : "View dashboard"}{" "}
-                      <ArrowRight className="size-4" />
-                    </button>
-                  </div>
-                );
-              })}
-              {cards.length === 0 && (
+              {tab === "drafts"
+                ? draftItems.map((item) =>
+                    renderCampaignCard(item.campaign, { isDraftTab: true, isCompleted: false }),
+                  )
+                : grouped[tab].map((c) =>
+                    renderCampaignCard(c, {
+                      isDraftTab: false,
+                      isCompleted: tab === "completed",
+                    }),
+                  )}
+              {tabIsEmpty && (
                 <div className="rounded-2xl border border-dashed border-border bg-card p-8 text-center text-sm text-muted-foreground sm:col-span-2">
                   No campaigns in this tab yet.{" "}
                   <button

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, ArrowRight, Check, MapPin, Plus, Search, Send, Store, X } from "lucide-react";
-import { suggestedBusinesses, inferCapabilities, type Business, type BusinessStatus } from "@/data/businesses";
+import { inferCapabilities, type Business, type BusinessStatus } from "@/data/businesses";
 import { useCampaign } from "@/lib/campaign-context";
 import { GIVEBACK_CATEGORY_LABEL, businessParticipationLine } from "@/lib/giveback-terminology";
 import { givebackMethodForBusiness, METHOD_TYPE_META } from "@/lib/method-timing";
@@ -32,29 +32,39 @@ const BUSINESS_TYPES = [
 ];
 
 export function ChooseBusinesses() {
-  const { state, toggleBusiness, addInvited, removeInvited, next, back, designMode } = useCampaign();
+  const { state, update, toggleBusiness, addInvited, removeInvited, next, back, designMode } = useCampaign();
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("All");
   const [showForm, setShowForm] = useState(false);
   const [profileBusiness, setProfileBusiness] = useState<Business | null>(null);
-  const [catalog, setCatalog] = useState<Business[]>(suggestedBusinesses);
-  const [catalogSource, setCatalogSource] = useState<"api" | "mock">("mock");
+  const [catalog, setCatalog] = useState<Business[]>(state.businessCatalog);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    setCatalogLoading(true);
+    setCatalogError(null);
     fetchBuilderBusinesses()
       .then((rows) => {
-        if (cancelled || rows.length === 0) return;
-        setCatalog(mapApiBusinessesToUi(rows));
-        setCatalogSource("api");
+        if (cancelled) return;
+        const mapped = mapApiBusinessesToUi(rows);
+        setCatalog(mapped);
+        update({ businessCatalog: mapped });
       })
       .catch(() => {
-        /* fallback to mock catalog */
+        if (!cancelled) {
+          setCatalog([]);
+          setCatalogError("Could not load businesses. Try again or add a business manually.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setCatalogLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [update]);
 
   const selectedCount = state.selectedBusinessIds.length;
   const invitedCount = state.invited.length;
@@ -190,7 +200,15 @@ export function ChooseBusinesses() {
 
         {/* Business cards — compact */}
         <section className="animate-rise mt-6">
-          {filtered.length === 0 ? (
+          {catalogLoading ? (
+            <div className="rounded-2xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
+              Loading businesses…
+            </div>
+          ) : catalogError ? (
+            <div className="rounded-2xl border border-destructive/30 bg-destructive/5 p-8 text-center text-sm text-destructive">
+              {catalogError}
+            </div>
+          ) : filtered.length === 0 ? (
             <div className="flex flex-col items-center rounded-2xl border border-dashed border-border bg-card p-8 text-center">
               <p className="text-sm font-medium text-foreground">No businesses found.</p>
               <p className="mt-1 max-w-[44ch] text-sm text-muted-foreground">

@@ -56,11 +56,11 @@ import { GuidedBuilderShell } from "@/components/campaign/GuidedBuilderShell";
 function AuthLoginScreen() {
   const { goTo, switchActiveRole, update } = useCampaign();
   const [mounted, setMounted] = useState(false);
-  const [roleHint, setRoleHint] = useState<AccountIntent | null>(null);
+  const [roleHint, setRoleHint] = useState<AccountIntent>("nonprofit");
   const [finishing, setFinishing] = useState(false);
 
   useEffect(() => {
-    setRoleHint(getRoleHint());
+    setRoleHint(getRoleHint() ?? "nonprofit");
     setMounted(true);
   }, []);
 
@@ -69,22 +69,23 @@ function AuthLoginScreen() {
     stashRoleHint(next);
   };
 
-  const finishAuth = async () => {
+  const finishAuth = async (selectedRole: AccountIntent) => {
     setFinishing(true);
     try {
+      consumeRoleHint();
       const returnStep = consumeAuthReturnStep();
-      const hint = consumeRoleHint() ?? roleHint;
+      const role = selectedRole;
 
-      const session = await syncAuthSession(hint, { force: true });
+      const session = await syncAuthSession(role, { force: true });
       if (!session) return;
 
       update(buildSessionPatch(session));
-      if (session.activeRole) switchActiveRole(session.activeRole);
+      switchActiveRole(role);
 
       goTo(
         resolvePostAuthStep(
           returnStep,
-          session.activeRole ?? hint,
+          role,
           session.nonprofitMemberships.length,
           session.businessMemberships.length,
         ),
@@ -108,7 +109,7 @@ function AuthLoginScreen() {
 
       {mounted && (
         <div className="mt-8">
-          <AuthLogin intent={roleHint ?? "nonprofit"} onSuccess={finishAuth} />
+          <AuthLogin intent={roleHint} onSuccess={finishAuth} />
           {finishing && (
             <p className="mt-4 text-center text-sm text-muted-foreground">Loading your account…</p>
           )}
@@ -178,9 +179,17 @@ function WizardBody() {
         </GuidedBuilderShell>
       );
     case "business-invite-flow":
-      return <BusinessInviteFlow />;
+      return (
+        <Suspense fallback={<div className="p-10 text-center text-sm text-muted-foreground">Loading…</div>}>
+          <BusinessInviteFlow />
+        </Suspense>
+      );
     case "edit-invite":
-      return <EditBusinessInvite />;
+      return (
+        <Suspense fallback={<div className="p-10 text-center text-sm text-muted-foreground">Loading…</div>}>
+          <EditBusinessInvite />
+        </Suspense>
+      );
     case "details":
       return (
         <GuidedBuilderShell step="details">

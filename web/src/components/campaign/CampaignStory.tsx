@@ -24,7 +24,7 @@ export const CampaignStory = ({ showLocationsCta = true }: CampaignStoryProps) =
           </h2>
 
           <p className="text-muted-foreground text-pretty leading-relaxed mb-3">
-            {story}
+            {story || "The campaign organizer has not added a story yet."}
           </p>
 
           <p className="text-sm font-medium text-foreground/80 mb-6">

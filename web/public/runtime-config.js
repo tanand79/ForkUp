@@ -8,4 +8,4 @@
  *   window.__FORKUP__.apiUrl = "https://your-api-domain.example.com";
  */
 window.__FORKUP__ = window.__FORKUP__ || {};
-// window.__FORKUP__.apiUrl = "";
+window.__FORKUP__.apiUrl = "https://lightslategrey-alligator-326327.hostingersite.com";

@@ -21,6 +21,12 @@ function normalizeBaseUrl(url: string): string {
   return url.replace(/\/+$/, "");
 }
 
+/** Fallback when runtime-config.js or build env were not set on a known production host. */
+const PRODUCTION_API_BY_HOST: Record<string, string> = {
+  "powderblue-alligator-791855.hostingersite.com":
+    "https://lightslategrey-alligator-326327.hostingersite.com",
+};
+
 /** True when the app is running on a local dev machine in the browser. */
 export function isLocalBrowser(): boolean {
   if (typeof window === "undefined") return false;
@@ -37,6 +43,10 @@ export function getApiBaseUrl(): string {
   if (typeof window !== "undefined") {
     const runtime = window.__FORKUP__?.apiUrl?.trim();
     if (runtime) return normalizeBaseUrl(runtime);
+
+    const host = window.location.hostname;
+    const mapped = PRODUCTION_API_BY_HOST[host];
+    if (mapped) return normalizeBaseUrl(mapped);
   }
 
   const built = process.env.NEXT_PUBLIC_API_URL?.trim();

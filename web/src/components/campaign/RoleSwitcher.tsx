@@ -4,7 +4,7 @@ import { ChevronDown } from "lucide-react";
 import { useCampaign } from "@/lib/campaign-context";
 import { getAuthToken } from "@/lib/auth-storage";
 import { useClientMounted } from "@/lib/use-client-mounted";
-import { stashRoleHint } from "@/lib/campaign-auth";
+import { stashDashboardReturn, stashRoleHint } from "@/lib/campaign-auth";
 import {
   ROLE_CLAIM_STEP,
   ROLE_DASHBOARD,
@@ -48,7 +48,9 @@ export function RoleSwitcher() {
       goTo(ROLE_CLAIM_STEP.business!);
       return;
     }
-    goTo(ROLE_DASHBOARD[role]);
+    const dashboard = ROLE_DASHBOARD[role];
+    stashDashboardReturn(dashboard, role);
+    goTo(dashboard);
   };
 
   return (

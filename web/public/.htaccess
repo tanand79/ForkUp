@@ -4,9 +4,8 @@ Options -MultiViews
 RewriteEngine On
 RewriteBase /
 
-# Campaign pages: serve fallback HTML; client reads slug from the URL path
-RewriteCond %{REQUEST_FILENAME} !-f
-RewriteRule ^campaign/([^/]+)/?$ /campaign/_/index.html [L]
+# Campaign pages: one pre-built shell; client reads slug from the URL bar
+RewriteRule ^campaign/[^/]+/?$ /campaign/_/index.html [L]
 
 # Pretty screen URLs (same as next.config rewrites in dev)
 RewriteRule ^start/?$ /index.html?step=start [L,QSA]
@@ -44,7 +43,8 @@ RewriteRule ^success-bartending/?$ /index.html?step=success-bartending [L,QSA]
 RewriteRule ^success-giveback-live/?$ /index.html?step=success-giveback-live [L,QSA]
 RewriteRule ^success-mixed/?$ /index.html?step=success-mixed [L,QSA]
 
-# SPA fallback
+# SPA fallback (never swallow /campaign/* — handled above)
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
+RewriteCond %{REQUEST_URI} !^/campaign/
 RewriteRule . /index.html [L]

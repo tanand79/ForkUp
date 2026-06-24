@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FlaskConical, ChevronDown, Wand2 } from "lucide-react";
+import { FlaskConical, ChevronDown } from "lucide-react";
 import { useCampaign, CAMPAIGN_STAGE_META, type StepId, type CampaignStage } from "@/lib/campaign-context";
 
 /**
@@ -125,7 +125,6 @@ export function DesignModeBar() {
     goTo,
     designMode,
     toggleDesignMode,
-    prefillMock,
     campaignStage,
     stageOverride,
     setStageOverride,
@@ -195,14 +194,6 @@ export function DesignModeBar() {
                 />
               </button>
             </label>
-
-            <button
-              onClick={prefillMock}
-              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-amber-700"
-            >
-              <Wand2 className="size-3.5" />
-              Prefill mock campaign
-            </button>
 
             {/* Campaign State Preview — drives dashboard section visibility. */}
             <div className="space-y-1.5 rounded-lg border border-amber-300/60 bg-amber-100/50 p-2 dark:bg-amber-900/30">

@@ -2,7 +2,7 @@
  * Wipe all local dev data (users, org links, campaigns) and re-seed demo data.
  * Refuses to run against production.
  */
-import type { PoolConnection } from "mysql2";
+import type { PoolConnection } from "mysql2/promise";
 import { isDirectRun, type DbTaskOptions } from "./cli";
 import { config } from "../config";
 import { pool } from "./pool";

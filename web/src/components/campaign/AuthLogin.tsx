@@ -36,7 +36,7 @@ export function AuthLogin({
 
   intent?: AccountIntent;
 
-  onSuccess?: () => void | Promise<void>;
+  onSuccess?: (intent: AccountIntent) => void | Promise<void>;
 
   linkOrganization?: {
 
@@ -200,7 +200,7 @@ export function AuthLogin({
 
       setAuthToken(result.token);
 
-      await onSuccess?.();
+      await onSuccess?.(intent);
 
     } catch (err) {
 
@@ -229,22 +229,6 @@ export function AuthLogin({
       setLoading(false);
 
     }
-
-  };
-
-
-
-  const preventAutofill = {
-
-    autoComplete: "off" as const,
-
-    readOnly: true,
-
-    onFocus: (e: React.FocusEvent<HTMLInputElement>) => {
-
-      e.currentTarget.removeAttribute("readonly");
-
-    },
 
   };
 
@@ -302,100 +286,49 @@ export function AuthLogin({
 
 
 
-      <form onSubmit={submit} autoComplete="off" className="space-y-4">
-
-        <input
-
-          type="text"
-
-          name="forkup_prevent_autofill"
-
-          autoComplete="off"
-
-          tabIndex={-1}
-
-          aria-hidden
-
-          className="pointer-events-none absolute size-0 opacity-0"
-
-          defaultValue=""
-
-        />
-
+      <form
+        onSubmit={submit}
+        autoComplete={mode === "login" ? "on" : "off"}
+        className="space-y-4"
+      >
         {mode === "register" && (
-
           <label className="block space-y-1.5">
-
             <span className="text-sm font-semibold">Full name</span>
-
             <input
-
-              name="forkup_full_name"
-
+              name="name"
               value={fullName}
-
               onChange={(e) => setFullName(e.target.value)}
-
               placeholder={copy.fullNamePlaceholder}
-
+              autoComplete="name"
               className="h-12 w-full rounded-xl border border-border px-4 text-sm"
-
-              {...preventAutofill}
-
             />
-
           </label>
-
         )}
-
         <label className="block space-y-1.5">
-
           <span className="text-sm font-semibold">Email</span>
-
           <input
-
             type="email"
-
-            name="forkup_email"
-
+            name="email"
+            id="forkup-auth-email"
             required
-
             value={email}
-
             onChange={(e) => {
-
               setEmail(e.target.value);
-
               setEmailTaken(false);
-
               setInfo(null);
-
             }}
-
             onBlur={() => void checkEmail(email)}
-
             placeholder={
-
               intent === "business"
-
                 ? "Business contact email"
-
                 : intent === "nonprofit"
-
                   ? "Work email for your organization"
-
                   : "Your email"
-
             }
-
+            autoComplete={mode === "login" ? "username" : "email"}
             className={`h-12 w-full rounded-xl border px-4 text-sm ${
-
               emailError ? "border-destructive" : "border-border"
-
             }`}
-
-            {...preventAutofill}
-
           />
 
           {emailError && <p className="text-xs text-destructive">{emailError}</p>}
@@ -413,35 +346,19 @@ export function AuthLogin({
         </label>
 
         <label className="block space-y-1.5">
-
           <span className="text-sm font-semibold">Password</span>
-
           <input
-
             type="password"
-
-            name="forkup_password"
-
+            name="password"
+            id="forkup-auth-password"
             required
-
             minLength={8}
-
             value={password}
-
             onChange={(e) => setPassword(e.target.value)}
-
             placeholder="At least 8 characters"
-
+            autoComplete={mode === "login" ? "current-password" : "new-password"}
             className="h-12 w-full rounded-xl border border-border px-4 text-sm"
-
-            autoComplete={mode === "register" ? "new-password" : "off"}
-
-            readOnly
-
-            onFocus={(e) => e.currentTarget.removeAttribute("readonly")}
-
           />
-
         </label>
 
         {error && (

@@ -17,7 +17,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { useCampaign, SUPPORT_METHOD_META, type SupportMethod } from "@/lib/campaign-context";
-import { createCampaign } from "@/lib/api";
+import { createCampaign, updateCampaign } from "@/lib/api";
 import { buildCreateCampaignPayload } from "@/lib/builder-submit";
 
 function formatDate(d: string) {
@@ -43,6 +43,7 @@ export function ReviewLaunch() {
     goTo,
     launchCampaign,
     update,
+    discardLocalDraft,
     requiredRemaining,
   } = useCampaign();
   const activeMethods = (Object.keys(state.methods) as SupportMethod[]).filter((m) => state.methods[m]);
@@ -56,7 +57,8 @@ export function ReviewLaunch() {
   const hasCover = !!state.cover;
   const hasAssets = hasLogo && hasCover;
   const businessesRequired = state.methods.giveback || state.methods.guestBartending;
-  const hasBusinesses = invitedBusinesses.length > 0;
+  const hasBusinesses =
+    invitedBusinesses.length > 0 || (state.lockedBusinessPartners?.length ?? 0) > 0;
 
   const canLaunch = requiredRemaining === 0 && termsAccepted;
 
@@ -91,8 +93,14 @@ export function ReviewLaunch() {
         selectedBusinesses,
         { launch: true },
       );
-      const result = await createCampaign(payload);
-      update({ campaignSlug: result.slug });
+      const result = state.campaignSlug
+        ? await updateCampaign(state.campaignSlug, payload)
+        : await createCampaign(payload);
+      update({
+        campaignSlug: result.slug,
+        invited: state.invited.map((b) => ({ ...b, persisted: true })),
+      });
+      discardLocalDraft({ force: true });
       timers.current.push(
         setTimeout(() => {
           launchCampaign();
@@ -342,8 +350,9 @@ export function ReviewLaunch() {
                   Invited Businesses
                 </p>
                 <p className="mb-3 text-xs text-muted-foreground">
-                  These businesses will receive your campaign invitation after launch. Businesses can
-                  accept their invitation and complete their profile after launch.
+                  {state.campaignOrigin === "business_invite"
+                    ? "Your business partner is already confirmed for this campaign."
+                    : "These businesses will receive your campaign invitation after launch. Businesses can accept their invitation and complete their profile after launch."}
                 </p>
                 {hasBusinesses ? (
                   <div className="space-y-2">
@@ -360,7 +369,7 @@ export function ReviewLaunch() {
                       </div>
                     ))}
                   </div>
-                ) : (
+                ) : state.campaignOrigin === "business_invite" ? null : (
                   <MissingItem lines={["No businesses added yet."]} action="Invite Businesses" onClick={() => goTo("businesses")} />
                 )}
               </div>

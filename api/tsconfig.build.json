@@ -12,6 +12,7 @@
     "src/legacy/db/migrate-patch.ts",
     "src/legacy/db/migrate-foundation.ts",
     "src/legacy/db/list-tables.ts",
-    "src/legacy/db/run-production.ts"
+    "src/legacy/db/run-production.ts",
+    "src/legacy/db/reset-local.ts"
   ]
 }

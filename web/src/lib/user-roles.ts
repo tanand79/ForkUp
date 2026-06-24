@@ -63,21 +63,15 @@ export function resolvePostAuthDestination(
   roleHint: UserRole | null,
   avail: RoleAvailability,
 ): StepId {
+  if (roleHint) {
+    return ROLE_DASHBOARD[roleHint];
+  }
+
   if (returnStep && returnStep !== "auth-login") {
     return returnStep;
   }
 
   const roles = availableRoles(avail);
-
-  if (roleHint) {
-    if (roleHint === "supporter" && avail.supporter) return ROLE_DASHBOARD.supporter;
-    if (roleHint === "nonprofit") {
-      return avail.nonprofit ? ROLE_DASHBOARD.nonprofit : ROLE_CLAIM_STEP.nonprofit!;
-    }
-    if (roleHint === "business") {
-      return avail.business ? ROLE_DASHBOARD.business : ROLE_CLAIM_STEP.business!;
-    }
-  }
 
   if (roles.length > 1) return "account-hub";
 
@@ -93,7 +87,7 @@ export function pickDefaultActiveRole(
   hint: UserRole | null,
   previous: UserRole | null,
 ): UserRole {
-  if (hint && ((hint === "nonprofit" && avail.nonprofit) || (hint === "business" && avail.business) || hint === "supporter")) {
+  if (hint === "nonprofit" || hint === "business" || hint === "supporter") {
     return hint;
   }
   if (previous && ((previous === "nonprofit" && avail.nonprofit) || (previous === "business" && avail.business) || previous === "supporter")) {

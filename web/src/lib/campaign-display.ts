@@ -1,7 +1,6 @@
 import type { CampaignState } from "@/lib/campaign-context";
 import { assetSrc } from "@/lib/utils";
 import {
-  suggestedBusinesses,
   type Business,
   type BusinessCapabilities,
 } from "@/data/businesses";
@@ -10,60 +9,49 @@ import bizFallback from "@/assets/biz-restaurant.jpg";
 /**
  * Public Campaign Page display helpers.
  *
- * These translate the builder's `CampaignState` into the values the public
- * page renders. Every helper falls back to the original demo content when the
- * corresponding builder field is empty, so an un-built/empty campaign renders
- * exactly like the original static design.
- *
- * NOTE: This is presentation-only. It does not add or change any builder
- * business logic.
+ * These translate builder `CampaignState` (and nonprofit profile when set)
+ * into values the public page renders. Empty builder fields yield neutral
+ * placeholders — never fictitious campaign content.
  */
 
-// Original demo fallbacks (match the previously hardcoded design 1:1).
-export const DEMO_NONPROFIT_NAME = "West Chester Youth Lacrosse";
-export const DEMO_CAMPAIGN_TITLE = "Support West Chester Youth Lacrosse";
-export const DEMO_STORY =
-  "West Chester Youth Lacrosse is raising funds to help local young athletes with " +
-  "equipment, travel, and scholarships. Your visit to a participating business supports " +
-  "kids who might otherwise miss the chance to play, grow, and build lasting " +
-  "friendships through the game.";
-export const DEMO_DATE_LABEL = "Tuesday, April 12";
-
-/** Campaign headline title (e.g. "Support West Chester Youth Lacrosse"). */
+/** Campaign headline title. */
 export function getCampaignTitle(state: CampaignState): string {
-  return state.title?.trim() || DEMO_CAMPAIGN_TITLE;
+  const title = state.title?.trim();
+  if (title) return title;
+  const org = state.nonprofitProfile?.organizationName?.trim();
+  if (org) return `Support ${org}`;
+  return "Campaign";
 }
 
-/**
- * The nonprofit's display name. The builder collects a campaign `title`
- * (typically "Support <Nonprofit>") but not a dedicated nonprofit-name field,
- * so we derive it from the title until that field exists in the model.
- */
+/** Nonprofit display name derived from profile or campaign title. */
 export function getNonprofitName(state: CampaignState): string {
+  const org = state.nonprofitProfile?.organizationName?.trim();
+  if (org) return org;
   const title = state.title?.trim();
   if (title) {
     const match = title.match(/^support\s+(.+)$/i);
     return (match ? match[1] : title).trim();
   }
-  return DEMO_NONPROFIT_NAME;
+  return "this cause";
 }
 
-/** Two-letter initials for the nonprofit avatar (e.g. "WC"). */
+/** Two-letter initials for the nonprofit avatar. */
 export function getNonprofitInitials(state: CampaignState): string {
   const name = getNonprofitName(state);
+  if (name === "this cause") return "NP";
   return (
     name
       .split(/\s+/)
       .filter(Boolean)
       .slice(0, 2)
       .map((w) => w[0]?.toUpperCase() ?? "")
-      .join("") || "WC"
+      .join("") || "NP"
   );
 }
 
-/** The campaign story / description shown in the "About the Cause" section. */
+/** Campaign story / description for the "About the Cause" section. */
 export function getCampaignStory(state: CampaignState): string {
-  return state.description?.trim() || DEMO_STORY;
+  return state.description?.trim() || "";
 }
 
 /** Cover image URL, or null to use the section's built-in fallback image. */
@@ -82,26 +70,16 @@ function formatDate(iso: string): string | null {
   });
 }
 
-/**
- * Human-readable campaign date label. Returns a single formatted date, a range
- * ("April 12 – April 19"), or the demo fallback when no dates are set.
- */
+/** Human-readable campaign date label, or empty when dates are not set. */
 export function getCampaignDateLabel(state: CampaignState): string {
   const start = formatDate(state.startDate);
   const end = formatDate(state.endDate);
   if (start && end) return start === end ? start : `${start} – ${end}`;
   if (start) return start;
   if (end) return end;
-  return DEMO_DATE_LABEL;
+  return "";
 }
 
-// ─────────────────────────────────────────────────────────────────────────
-// Participating businesses → public "Choose where to participate" cards.
-//
-// Only ACCEPTED businesses are surfaced publicly. Pending/declined businesses
-// stay private (tracked in the nonprofit dashboard) and never appear here.
-// Each accepted business is normalized into the card shape the section renders.
-// ─────────────────────────────────────────────────────────────────────────
 export type PublicBusinessType = "dine" | "shop" | "service" | "event" | "other";
 
 export interface PublicLocation {
@@ -148,7 +126,6 @@ const DEFAULT_BOOKING: Record<PublicBusinessType, PublicLocation["booking"]> = {
   other: { platform: "walkin", label: "Participate", url: null },
 };
 
-/** True when the campaign has any business in its model (selected or invited). */
 export function hasCampaignBusinesses(state: CampaignState): boolean {
   return state.selectedBusinessIds.length > 0 || state.invited.length > 0;
 }
@@ -198,14 +175,11 @@ function fromInvited(
   };
 }
 
-/**
- * The public list of participating businesses — ACCEPTED only. Returns an
- * empty array when the campaign has businesses but none are accepted yet
- * (callers render the warm empty state in that case).
- */
+/** Public list of participating businesses — accepted only. */
 export function getPublicLocations(state: CampaignState): PublicLocation[] {
   const percent = state.giveback || 15;
-  const acceptedSuggested = suggestedBusinesses.filter(
+  const catalog = state.businessCatalog ?? [];
+  const acceptedSuggested = catalog.filter(
     (b) =>
       state.selectedBusinessIds.includes(b.id) &&
       state.businessStatuses[b.id] === "accepted",
@@ -218,4 +192,3 @@ export function getPublicLocations(state: CampaignState): PublicLocation[] {
   for (const b of acceptedInvited) result.push(fromInvited(b, i++, percent));
   return result;
 }
-

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { fetchCampaign } from "@/lib/api";
 import type { CampaignDetail } from "@/lib/campaign-types";
@@ -13,7 +13,24 @@ import { ArrowLeft } from "lucide-react";
 function slugFromPathname(pathname: string): string {
   const match = pathname.match(/\/campaign\/([^/]+)/);
   const raw = match?.[1] ?? "";
-  return raw === "_" ? "" : decodeURIComponent(raw);
+  if (!raw || raw === "_") return "";
+  return decodeURIComponent(raw);
+}
+
+/** Static Apache hosts rewrite to /campaign/_/index.html — read slug from the URL bar. */
+function useCampaignSlugFromUrl(): string {
+  const [slug, setSlug] = useState(() =>
+    typeof window !== "undefined" ? slugFromPathname(window.location.pathname) : "",
+  );
+
+  useEffect(() => {
+    const read = () => setSlug(slugFromPathname(window.location.pathname));
+    read();
+    window.addEventListener("popstate", read);
+    return () => window.removeEventListener("popstate", read);
+  }, []);
+
+  return slug;
 }
 
 function CampaignPageShell({ children }: { children: React.ReactNode }) {
@@ -44,8 +61,7 @@ export default function CampaignPageClient({
 }: {
   initialCampaign?: CampaignDetail | null;
 }) {
-  const pathname = usePathname();
-  const slug = slugFromPathname(pathname);
+  const slug = useCampaignSlugFromUrl();
 
   const { data: campaign, isPending, isError } = useQuery({
     queryKey: ["campaigns", slug],

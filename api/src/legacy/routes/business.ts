@@ -8,6 +8,7 @@ import {
 import { bearerToken, resolveAuthUser, type AuthUser } from "../lib/auth";
 import { METHOD_LABELS, METHOD_REQUIRES_BUSINESS } from "../lib/methods";
 import { uniqueCampaignSlug } from "../lib/slug";
+import { toDateOnlyString } from "../lib/date-only";
 import { pool } from "../db/pool";
 import type { MethodType } from "../types/campaign";
 
@@ -39,10 +40,12 @@ type InvitationRow = RowDataPacket & {
   token: string | null;
 };
 
+type CollaborationRow = InvitationRow & {
+  nonprofit_invite_status: string | null;
+};
+
 function formatDate(value: string | Date | null): string | null {
-  if (!value) return null;
-  if (value instanceof Date) return value.toISOString().slice(0, 10);
-  return String(value).slice(0, 10);
+  return toDateOnlyString(value);
 }
 
 function mapInvitation(row: InvitationRow) {
@@ -99,6 +102,14 @@ function userMayRespondToBusinessInvite(
   return user.organizations.some(
     (o) => o.organizationType === "business" && o.organizationId === businessId,
   );
+}
+
+function userMayAccessBusiness(
+  user: AuthUser | null,
+  businessId: number,
+  contactEmail: string | null,
+): boolean {
+  return userMayRespondToBusinessInvite(user, businessId, contactEmail);
 }
 
 function publicInvitationResponse(
@@ -235,6 +246,103 @@ async function fetchInvitationByToken(token: string) {
     connection.release();
   }
 }
+
+businessRouter.get("/collaborations", async (req, res) => {
+  try {
+    const businessId = Number(req.query.businessId);
+    if (!businessId) {
+      res.status(400).json({ error: "businessId is required" });
+      return;
+    }
+
+    const user = await resolveAuthUser(bearerToken(req));
+    const [bizRows] = await pool.query<RowDataPacket[]>(
+      "SELECT id, contact_email FROM businesses WHERE id = ?",
+      [businessId],
+    );
+    if (bizRows.length === 0) {
+      res.status(404).json({ error: "Business not found" });
+      return;
+    }
+    const contactEmail = bizRows[0].contact_email as string | null;
+    const normalizedEmail = contactEmail?.trim().toLowerCase() ?? null;
+    if (!userMayAccessBusiness(user, businessId, contactEmail)) {
+      res.status(401).json({ error: "Not authorized to view these collaborations" });
+      return;
+    }
+
+    const connection = await pool.getConnection();
+    try {
+      const [rows] = await connection.query<CollaborationRow[]>(
+        `SELECT
+           cbl.id,
+           cbl.campaign_id,
+           cbl.acceptance_status,
+           cbl.giveback_percentage,
+           cbl.participation_hours,
+           cbl.eligible_sales_rules,
+           c.slug AS campaign_slug,
+           c.campaign_name,
+           c.campaign_story,
+           c.campaign_start_date,
+           c.campaign_end_date,
+           c.campaign_status,
+           c.invitation_deadline,
+           n.organization_name,
+           b.business_name,
+           b.id AS business_id,
+           b.contact_email,
+           bl.location_name,
+           bl.city,
+           bl.state,
+           cm.method_type,
+           cm.method_name,
+           it.token,
+           nci.invitation_status AS nonprofit_invite_status
+         FROM campaign_business_locations cbl
+         JOIN businesses b ON b.id = cbl.business_id
+         JOIN business_locations bl ON bl.id = cbl.location_id
+         JOIN campaigns c ON c.id = cbl.campaign_id
+         JOIN nonprofits n ON n.id = c.nonprofit_id
+         JOIN campaign_methods cm ON cm.id = cbl.method_id
+         LEFT JOIN invitation_tokens it ON it.campaign_business_location_id = cbl.id
+         LEFT JOIN nonprofit_campaign_invitations nci
+           ON nci.campaign_id = c.id AND nci.business_id = cbl.business_id
+         WHERE cbl.acceptance_status != 'declined'
+           AND (
+             cbl.business_id = ?
+             OR (? IS NOT NULL AND LOWER(b.contact_email) = ?)
+           )
+         ORDER BY c.updated_at DESC, c.campaign_start_date DESC`,
+        [businessId, normalizedEmail, normalizedEmail],
+      );
+
+      const collaborations = [];
+      for (const row of rows) {
+        if (
+          !row.token &&
+          ["invited", "pending", "changes_requested"].includes(row.acceptance_status)
+        ) {
+          row.token = await ensureInvitationToken(connection, row.id);
+        }
+        const mapped = mapInvitation(row);
+        collaborations.push({
+          ...mapped,
+          reviewPath: row.token ? `/?step=business-acceptance&token=${row.token}` : null,
+          direction: row.nonprofit_invite_status != null ? "outgoing" : "incoming",
+          nonprofitInviteStatus: row.nonprofit_invite_status,
+        });
+      }
+
+      res.json(collaborations);
+    } finally {
+      connection.release();
+    }
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Failed to fetch collaborations" });
+  }
+});
 
 businessRouter.get("/invitations", async (req, res) => {
   try {
@@ -494,22 +602,56 @@ businessRouter.post("/invitations/:token/request-changes", async (req, res) => {
     }
 
     const cblId = Number(access.row.id);
+    const messageText = message.trim();
 
     await linkUserToBusiness(connection, access.user.id, access.businessId);
 
-    await connection.query(
-      `UPDATE campaign_business_locations SET
-        acceptance_status = 'changes_requested', invite_status = 'changes_requested', updated_at = NOW()
-       WHERE id = ?`,
+    const [scopeRows] = await connection.query<RowDataPacket[]>(
+      `SELECT cbl.campaign_id, cbl.business_id, b.contact_email
+       FROM campaign_business_locations cbl
+       JOIN businesses b ON b.id = cbl.business_id
+       WHERE cbl.id = ?`,
       [cblId],
     );
+    const scope = scopeRows[0];
+    const campaignId = Number(scope?.campaign_id);
+    const businessId = Number(scope?.business_id);
+    const contactEmail = String(scope?.contact_email ?? "").trim().toLowerCase();
 
     await connection.query(
-      `INSERT INTO business_acceptances (campaign_business_location_id, authorized_representative, change_request_message)
-       VALUES (?, 'Pending', ?)
-       ON DUPLICATE KEY UPDATE change_request_message = VALUES(change_request_message), updated_at = NOW()`,
-      [cblId, message.trim()],
+      `UPDATE campaign_business_locations cbl
+       JOIN businesses b ON b.id = cbl.business_id
+       SET cbl.acceptance_status = 'changes_requested',
+           cbl.invite_status = 'changes_requested',
+           cbl.updated_at = NOW()
+       WHERE cbl.campaign_id = ?
+         AND (
+           cbl.business_id = ?
+           OR (? != '' AND LOWER(TRIM(b.contact_email)) = ?)
+         )`,
+      [campaignId, businessId, contactEmail, contactEmail],
     );
+
+    const [siblingRows] = await connection.query<RowDataPacket[]>(
+      `SELECT cbl.id
+       FROM campaign_business_locations cbl
+       JOIN businesses b ON b.id = cbl.business_id
+       WHERE cbl.campaign_id = ?
+         AND (
+           cbl.business_id = ?
+           OR (? != '' AND LOWER(TRIM(b.contact_email)) = ?)
+         )`,
+      [campaignId, businessId, contactEmail, contactEmail],
+    );
+
+    for (const row of siblingRows) {
+      await connection.query(
+        `INSERT INTO business_acceptances (campaign_business_location_id, authorized_representative, change_request_message)
+         VALUES (?, 'Pending', ?)
+         ON DUPLICATE KEY UPDATE change_request_message = VALUES(change_request_message), updated_at = NOW()`,
+        [row.id, messageText],
+      );
+    }
 
     await connection.commit();
     res.json({ success: true, acceptanceStatus: "changes_requested" });
@@ -535,8 +677,8 @@ function defaultCampaignDates() {
   const end = new Date(start);
   end.setDate(end.getDate() + 30);
   return {
-    startDate: start.toISOString().slice(0, 10),
-    endDate: end.toISOString().slice(0, 10),
+    startDate: toDateOnlyString(start) ?? "",
+    endDate: toDateOnlyString(end) ?? "",
   };
 }
 
@@ -724,6 +866,7 @@ businessRouter.get("/nonprofit-invites/:token", async (req, res) => {
         email: row.business_email,
       },
       location: {
+        id: row.location_id,
         name: row.location_name,
         city: row.city,
         state: row.state,

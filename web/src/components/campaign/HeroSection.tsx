@@ -66,7 +66,7 @@ export const HeroSection = ({
           className="text-lg sm:text-xl mb-2 opacity-0 animate-fade-up"
           style={{ color: "hsl(30 30% 95%)", animationDelay: "350ms", animationFillMode: "forwards" }}
         >
-          Dine, shop, or book at participating West Chester businesses — a portion of your visit supports the team.
+          Dine, shop, or book at participating local businesses — a portion of your visit supports {nonprofitName}.
         </p>
 
         {/* Social proof */}

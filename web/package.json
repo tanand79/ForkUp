@@ -6,7 +6,7 @@
     "dev": "next dev --port 3000",
     "dev:clean": "node -e \"require('fs').rmSync('.next',{recursive:true,force:true}); try{require('fs').rmSync('node_modules/.cache',{recursive:true,force:true})}catch(e){}\" && next dev --port 3000",
     "dev:fresh": "node scripts/dev-fresh.mjs",
-    "build": "next build",
+    "build": "node scripts/ensure-production-env.mjs && next build",
     "start": "next start",
     "lint": "eslint",
     "sync:launchpad": "node scripts/sync-from-launchpad.mjs"

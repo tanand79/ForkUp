@@ -24,6 +24,13 @@ export function mountLegacyApi(app: Express) {
     }),
   );
   app.use(express.json({ limit: "12mb" }));
+  // Next.js `trailingSlash` can append `/` to proxied API calls — normalize before routing.
+  app.use((req, _res, next) => {
+    if (req.url.length > 1 && req.url.endsWith("/")) {
+      req.url = req.url.replace(/\/+(?=\?|$)/, "");
+    }
+    next();
+  });
   app.use("/uploads", express.static(path.join(process.cwd(), "uploads")));
 
   app.get("/", (_req, res) => {

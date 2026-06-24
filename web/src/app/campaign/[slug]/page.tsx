@@ -14,18 +14,13 @@ async function fetchCampaignServer(slug: string): Promise<CampaignDetail | null>
   }
 }
 
+/**
+ * Single catch-all shell for all campaign slugs. Apache serves this HTML for any
+ * `/campaign/{slug}/` URL; the client reads the slug from the browser path and
+ * fetches live data — so new campaigns work without rebuilding the static site.
+ */
 export async function generateStaticParams() {
-  const base = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
-
-  try {
-    const res = await fetch(`${base}/api/campaigns`);
-    if (!res.ok) return [{ slug: "_" }];
-    const campaigns = (await res.json()) as { slug?: string }[];
-    const slugs = campaigns.map((c) => c.slug).filter((s): s is string => Boolean(s));
-    return slugs.length > 0 ? slugs.map((slug) => ({ slug })) : [{ slug: "_" }];
-  } catch {
-    return [{ slug: "_" }];
-  }
+  return [{ slug: "_" }];
 }
 
 export default async function CampaignPage({

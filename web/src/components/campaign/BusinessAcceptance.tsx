@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   CalendarDays,
@@ -14,13 +14,8 @@ import {
   XCircle,
 } from "lucide-react";
 import { AuthLogin } from "@/components/campaign/AuthLogin";
+import { campaignPublicPath } from "@/lib/campaign-paths";
 import { useCampaign } from "@/lib/campaign-context";
-import {
-  getCampaignTitle,
-  getNonprofitName,
-  getCampaignDateLabel,
-  getCampaignStory,
-} from "@/lib/campaign-display";
 import {
   acceptBusinessInvitation,
   declineBusinessInvitation,
@@ -32,15 +27,6 @@ import {
   type BusinessInvitationDetail,
 } from "@/lib/api";
 import { getAuthToken, setAuthToken } from "@/lib/auth-storage";
-
-const DEMO_BUSINESS = {
-  name: "Sovana Bistro",
-  contactName: "Alex Rivera",
-  email: "hello@sovanabistro.com",
-  type: "Restaurant",
-  location: "Kennett Square, PA",
-  note: "",
-} as const;
 
 type View = "invite" | "accepted" | "declined" | "changes";
 
@@ -56,7 +42,7 @@ export function BusinessAcceptance() {
   const token = searchParams.get("token")?.trim() ?? "";
   const apiMode = token.length > 0;
 
-  const { state, goTo, setInvitedStatus, setInvitedChangeRequest, addInvited } = useCampaign();
+  const { state } = useCampaign();
 
   const [apiInvite, setApiInvite] = useState<BusinessInvitationDetail | null>(null);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
@@ -111,33 +97,32 @@ export function BusinessAcceptance() {
       void loadInvitation();
     };
     window.addEventListener("forkup-auth-change", refresh);
-    return () => window.removeEventListener("forkup-auth-change", refresh);
+    window.addEventListener("forkup-partner-invitation-updated", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.removeEventListener("forkup-auth-change", refresh);
+      window.removeEventListener("forkup-partner-invitation-updated", refresh);
+      window.removeEventListener("focus", refresh);
+    };
   }, [loadInvitation]);
 
   const canRespond = !apiMode || (apiInvite?.canRespond ?? false);
 
-  const nonprofitName = apiInvite?.campaign.nonprofit ?? getNonprofitName(state);
-  const campaignTitle = apiInvite?.campaign.name ?? getCampaignTitle(state);
+  const nonprofitName = apiInvite?.campaign.nonprofit ?? "";
+  const campaignTitle = apiInvite?.campaign.name ?? "";
   const dateLabel = apiInvite
     ? [apiInvite.campaign.startDate, apiInvite.campaign.endDate].filter(Boolean).join(" – ")
-    : getCampaignDateLabel(state);
-  const story = apiInvite?.campaign.story ?? getCampaignStory(state);
-  const givebackPercent = apiInvite?.givebackPercentage ?? (state.giveback || 15);
+    : "";
+  const story = apiInvite?.campaign.story ?? "";
+  const givebackPercent = apiInvite?.givebackPercentage ?? 15;
   const methodLabel = apiInvite?.method.name ?? "Local Business Giveback";
 
-  const targetIndex = useMemo(() => {
-    const pending = state.invited.findIndex((b) => b.status === "pending");
-    if (pending >= 0) return pending;
-    return state.invited.length > 0 ? 0 : -1;
-  }, [state.invited]);
-
-  const demoBusiness = targetIndex >= 0 ? state.invited[targetIndex] : DEMO_BUSINESS;
-  const businessName = apiInvite?.business.name ?? demoBusiness.name;
+  const businessName = apiInvite?.business.name ?? "";
   const businessLocation = apiInvite
     ? [apiInvite.location.name, apiInvite.location.city, apiInvite.location.state]
         .filter(Boolean)
         .join(", ")
-    : demoBusiness.location || "—";
+    : "";
 
   const accept = async () => {
     if (apiMode) {
@@ -168,10 +153,6 @@ export function BusinessAcceptance() {
       }
       return;
     }
-
-    if (targetIndex >= 0) setInvitedStatus(targetIndex, "accepted");
-    else addInvited({ ...DEMO_BUSINESS, status: "accepted" });
-    setView("accepted");
   };
 
   const decline = async () => {
@@ -187,10 +168,6 @@ export function BusinessAcceptance() {
       }
       return;
     }
-
-    if (targetIndex >= 0) setInvitedStatus(targetIndex, "declined");
-    else addInvited({ ...DEMO_BUSINESS, status: "declined" });
-    setView("declined");
   };
 
   const submitChanges = async (e: React.FormEvent) => {
@@ -219,15 +196,6 @@ export function BusinessAcceptance() {
       }
       return;
     }
-
-    const req = {
-      preferredDate: reqDate.trim() || undefined,
-      preferredGiveback: reqGiveback ? Number(reqGiveback) : undefined,
-      message: reqMessage.trim() || undefined,
-    };
-    if (targetIndex >= 0) setInvitedChangeRequest(targetIndex, req);
-    else addInvited({ ...DEMO_BUSINESS, status: "changes-requested", changeRequest: req });
-    setView("changes");
   };
 
   if (loading) {
@@ -296,7 +264,7 @@ export function BusinessAcceptance() {
           <p className="mx-auto mt-3 max-w-sm text-pretty text-muted-foreground">{confirm.body}</p>
           {view === "accepted" && campaignSlug && (
             <a
-              href={`/campaign/${campaignSlug}`}
+              href={campaignPublicPath(campaignSlug)}
               className="btn-primary mt-8 inline-flex w-full items-center justify-center rounded-2xl py-4 text-sm"
             >
               View the campaign page
@@ -458,13 +426,15 @@ export function BusinessAcceptance() {
         <div className="animate-rise mt-6 rounded-3xl border border-border bg-card p-6 sm:p-8">
           <h2 className="font-serif text-xl">Request changes</h2>
           <form onSubmit={submitChanges} className="mt-5 space-y-4">
-            <input
-              type="text"
-              value={reqDate}
-              onChange={(e) => setReqDate(e.target.value)}
-              placeholder="Preferred date / time"
-              className="h-12 w-full rounded-xl border border-border px-4 text-sm"
-            />
+            <label className="block text-left text-sm font-medium text-foreground">
+              Preferred start date
+              <input
+                type="date"
+                value={reqDate}
+                onChange={(e) => setReqDate(e.target.value)}
+                className="mt-1.5 h-12 w-full rounded-xl border border-border px-4 text-sm"
+              />
+            </label>
             <input
               type="number"
               value={reqGiveback}

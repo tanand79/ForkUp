@@ -19,6 +19,7 @@ import {
 import { useCampaign, CAMPAIGN_STAGE_META, type CampaignStage } from "@/lib/campaign-context";
 import type { BusinessInviteStatus } from "@/lib/campaign-context";
 import { fetchCampaignDashboard, type CampaignDashboardData } from "@/lib/api";
+import { toDateOnlyString } from "@/lib/date-only";
 import { ApiAcceptanceStatusBadge } from "@/components/campaign/BusinessStatusBadge";
 import { SuccessEngineActionList } from "./SuccessEngineActionList";
 
@@ -214,7 +215,7 @@ const FUTURE_METRICS = [
 ];
 
 export function CampaignDashboard() {
-  const { state, goTo, selectedBusinesses, campaignStage, designMode, stageOverride, setStageOverride } =
+  const { state, goTo, selectedBusinesses, campaignStage, designMode, stageOverride, setStageOverride, update } =
     useCampaign();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [previewIds, setPreviewIds] = useState<Record<string, boolean>>({});
@@ -222,10 +223,32 @@ export function CampaignDashboard() {
 
   useEffect(() => {
     if (!state.campaignSlug) return;
-    fetchCampaignDashboard(state.campaignSlug)
-      .then(setApiDashboard)
-      .catch(() => setApiDashboard(null));
-  }, [state.campaignSlug]);
+
+    const load = () => {
+      fetchCampaignDashboard(state.campaignSlug!)
+        .then((data) => {
+          setApiDashboard(data);
+          const startDate = toDateOnlyString(data.startDate);
+          const endDate = toDateOnlyString(data.endDate);
+          if (
+            (startDate && startDate !== state.startDate) ||
+            (endDate && endDate !== state.endDate)
+          ) {
+            update({
+              ...(startDate ? { startDate } : {}),
+              ...(endDate ? { endDate } : {}),
+            });
+          }
+        })
+        .catch(() => setApiDashboard(null));
+    };
+
+    load();
+
+    const onUpdated = () => load();
+    window.addEventListener("forkup-partner-invitation-updated", onUpdated);
+    return () => window.removeEventListener("forkup-partner-invitation-updated", onUpdated);
+  }, [state.campaignSlug, state.startDate, state.endDate, update]);
 
   // ---- Stage-driven section visibility (the Command Center adapts) ----
   const stage = campaignStage;
@@ -278,7 +301,9 @@ export function CampaignDashboard() {
   const supportersValue = apiDashboard
     ? String(apiDashboard.supportersGoing)
     : "82";
-  const days = daysRemaining(state.endDate);
+  const displayStartDate = toDateOnlyString(apiDashboard?.startDate) || state.startDate;
+  const displayEndDate = toDateOnlyString(apiDashboard?.endDate) || state.endDate;
+  const days = daysRemaining(displayEndDate);
   const daysValue = days != null ? String(days) : "18";
 
   // ---- Participating businesses (only accepted; business-specific content) ----
@@ -348,7 +373,7 @@ export function CampaignDashboard() {
               {stageMeta.label}
             </span>
             <span className="text-sm text-muted-foreground">
-              {formatDate(state.startDate)} → {formatDate(state.endDate)}
+              {formatDate(displayStartDate)} → {formatDate(displayEndDate)}
             </span>
           </div>
           <p className="mt-1 text-sm text-muted-foreground">{stageMeta.description}</p>
@@ -458,8 +483,34 @@ export function CampaignDashboard() {
                   <div className="min-w-0">
                     <p className="truncate text-sm font-semibold">{inv.businessName}</p>
                     <ApiAcceptanceStatusBadge status={inv.acceptanceStatus} />
+                    {inv.acceptanceStatus === "changes_requested" && inv.changeRequestMessage && (
+                      <p className="mt-1 text-xs text-amber-800 dark:text-amber-300">
+                        {inv.changeRequestMessage}
+                      </p>
+                    )}
                   </div>
-                  {inv.acceptPath && (
+                  <div className="flex shrink-0 flex-wrap gap-2">
+                    {inv.acceptanceStatus === "changes_requested" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const slug =
+                            state.campaignSlug ?? apiDashboard?.slug ?? "";
+                          if (!slug) return;
+                          goTo("business-invite-flow", {
+                            statePatch: { campaignSlug: slug },
+                            query: {
+                              campaign: slug,
+                              invitation: String(inv.id),
+                            },
+                          });
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-primary px-3 py-1.5 text-xs font-semibold text-primary"
+                      >
+                        Review changes
+                      </button>
+                    )}
+                    {inv.acceptPath && (
                     <button
                       type="button"
                       onClick={() => {
@@ -480,13 +531,30 @@ export function CampaignDashboard() {
                       )}
                       Copy invite link
                     </button>
-                  )}
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
           )}
           <button
-            onClick={() => goTo("business-invite-flow")}
+            onClick={() => {
+              const slug = state.campaignSlug ?? apiDashboard?.slug;
+              if (!slug) {
+                goTo("business-invite-flow");
+                return;
+              }
+              const changes = apiDashboard?.invitations.find(
+                (i) => i.acceptanceStatus === "changes_requested",
+              );
+              goTo("business-invite-flow", {
+                statePatch: { campaignSlug: slug },
+                query: {
+                  campaign: slug,
+                  invitation: changes ? String(changes.id) : undefined,
+                },
+              });
+            }}
             className="mt-4 inline-flex h-10 items-center justify-center gap-2 rounded-full border border-border bg-card px-5 text-sm font-semibold transition-colors hover:bg-secondary"
           >
             Track Business Partners <ArrowRight className="size-4" />

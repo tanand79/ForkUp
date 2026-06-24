@@ -29,6 +29,7 @@ import {
   Settings2,
 } from "lucide-react";
 import { useCampaign } from "@/lib/campaign-context";
+import { campaignPublicPath, campaignPublicUrl } from "@/lib/campaign-paths";
 import { campaignGivebackLabel } from "@/lib/giveback-terminology";
 import {
   Dialog,
@@ -47,12 +48,12 @@ export function CampaignCreated() {
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-|-$/g, "")
       .slice(0, 40);
-  const campaignPath = slug ? `/campaign/${slug}` : "/";
+  const campaignPath = campaignPublicPath(slug);
   const link = slug || "your-campaign";
   const fullLink =
     typeof window !== "undefined" && slug
-      ? `${window.location.origin}/campaign/${slug}`
-      : `https://forkup.org/campaign/${slug || "your-campaign"}`;
+      ? campaignPublicUrl(slug)
+      : `https://forkup.org${campaignPublicPath(slug || "your-campaign")}`;
   const campaignName = state.title || "our campaign";
 
   // ── Pre-generated shareable content ──────────────────────────────────────
@@ -173,12 +174,18 @@ Thank you for helping our community succeed!`;
   const [openMessage, setOpenMessage] = useState<"facebook" | "email" | "text" | null>(null);
 
   // ── Created vs. ready-to-promote logic ───────────────────────────────────
-  // Campaigns that rely on local partners (Giveback or Guest Bartending) must
-  // NOT be promoted publicly until at least one business has accepted. Online
-  // Donations–only campaigns are publicly promotable the moment they launch.
   const requiresPartner = state.methods.giveback || state.methods.guestBartending;
-  const acceptedBusinessCount = 0; // No partner has confirmed yet (prototype).
-  const isLive = !requiresPartner || acceptedBusinessCount > 0;
+  const partnersReady =
+    (state.lockedBusinessPartners?.length ?? 0) > 0 ||
+    selectedBusinesses.length > 0 ||
+    !requiresPartner;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const startReached = state.startDate
+    ? new Date(`${state.startDate}T00:00:00`).getTime() <= today.getTime()
+    : true;
+  const isLive = partnersReady && startReached;
+  const isScheduled = partnersReady && !startReached && state.termsAccepted;
 
 
 
@@ -212,6 +219,27 @@ Thank you for helping our community succeed!`;
             <p className="animate-rise mt-3 max-w-xl text-pretty text-muted-foreground [animation-delay:160ms]">
               Your campaign page is ready to share. Start inviting supporters, volunteers, donors,
               friends, family, and your community.
+            </p>
+          </>
+        ) : isScheduled ? (
+          <>
+            <div className="animate-rise mt-6 flex flex-wrap items-center justify-center gap-2 [animation-delay:80ms]">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-primary/15 px-3 py-1 text-xs font-semibold text-primary">
+                <Check className="size-3.5" strokeWidth={3} />
+                Launch complete
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                <Clock className="size-3.5" />
+                {startLabel ? `Goes live ${startLabel}` : "Scheduled"}
+              </span>
+            </div>
+            <h1 className="animate-rise mt-4 text-balance text-4xl font-extrabold tracking-tight sm:text-5xl [animation-delay:100ms]">
+              Your campaign is scheduled.
+            </h1>
+            <p className="animate-rise mt-3 max-w-xl text-pretty text-muted-foreground [animation-delay:160ms]">
+              Setup is complete and your business partner is confirmed. Your campaign will appear in
+              the public directory on {startLabel || "the start date"}, or you can publish it early
+              from your dashboard.
             </p>
           </>
         ) : (

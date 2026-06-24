@@ -3,9 +3,19 @@ import type { CampaignDetail, CampaignListItem } from "@/lib/campaign-types";
 import { authHeaders } from "@/lib/auth-storage";
 import { getApiBaseUrl } from "@/lib/api-config";
 
+/** API paths must not end with `/` — Next `trailingSlash` can add one and break Express routes. */
+function normalizeApiPath(path: string): string {
+  const q = path.indexOf("?");
+  const pathname = q === -1 ? path : path.slice(0, q);
+  const search = q === -1 ? "" : path.slice(q);
+  const normalized = pathname.replace(/\/+$/, "") || "/";
+  return `${normalized}${search}`;
+}
+
 async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
   const baseUrl = getApiBaseUrl();
-  const res = await fetch(`${baseUrl}${path}`, {
+  const url = normalizeApiPath(`${baseUrl}${path}`);
+  const res = await fetch(url, {
     ...init,
     headers: {
       ...authHeaders(),
@@ -90,6 +100,48 @@ export function createCampaign(payload: CreateCampaignPayload) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+}
+
+export interface BuilderCampaignPartner {
+  businessId: number;
+  locationId: number;
+  businessName: string;
+  businessEmail: string | null;
+  locationName: string;
+  city: string;
+  state: string;
+  methodType: string;
+  givebackPercentage: number;
+  acceptanceStatus: string;
+}
+
+export interface BuilderCampaignState {
+  slug: string;
+  campaignName: string;
+  campaignStory: string;
+  campaignGoal: number;
+  startDate: string | null;
+  endDate: string | null;
+  coverImageUrl: string | null;
+  status: string;
+  origin: "business_invite" | "nonprofit";
+  methods: string[];
+  partners: BuilderCampaignPartner[];
+}
+
+export function fetchBuilderCampaign(slug: string) {
+  return fetchJson<BuilderCampaignState>(`/api/builder/campaigns/${encodeURIComponent(slug)}`);
+}
+
+export function updateCampaign(slug: string, payload: CreateCampaignPayload) {
+  return fetchJson<CreateCampaignResult>(
+    `/api/builder/campaigns/${encodeURIComponent(slug)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export interface NonprofitProfile {
@@ -255,7 +307,7 @@ export interface NonprofitCampaignInvite {
   message: string | null;
   method: { type: string; name: string };
   business: { id: number; name: string; email: string | null };
-  location: { name: string; city: string; state: string };
+  location: { id: number; name: string; city: string; state: string };
   nonprofit: { id: number; name: string; email: string | null };
   campaign: {
     slug: string;
@@ -336,6 +388,37 @@ export function fetchBusinessInvitation(token: string) {
   return fetchJson<BusinessInvitationDetail>(`/api/business/invitations/${token}`);
 }
 
+export interface BusinessCollaboration {
+  id: number;
+  token: string | null;
+  acceptanceStatus: string;
+  givebackPercentage: number;
+  participationHours: string | null;
+  eligibleSalesRules: string | null;
+  reviewPath: string | null;
+  direction: "incoming" | "outgoing";
+  nonprofitInviteStatus: string | null;
+  campaign: {
+    slug: string;
+    name: string;
+    story: string;
+    startDate: string | null;
+    endDate: string | null;
+    status: string;
+    invitationDeadline: string | null;
+    nonprofit: string;
+  };
+  business: { id: number; name: string; email: string | null };
+  location: { name: string; city: string; state: string };
+  method: { type: string; name: string };
+}
+
+export function fetchBusinessCollaborations(businessId: number) {
+  return fetchJson<BusinessCollaboration[]>(
+    `/api/business/collaborations?businessId=${businessId}`,
+  );
+}
+
 export function acceptBusinessInvitation(
   token: string,
   body: {
@@ -395,8 +478,13 @@ export interface CampaignDashboardData {
     businessName: string;
     businessEmail: string | null;
     locationName: string;
+    methodType: string;
+    methodName: string;
     acceptanceStatus: string;
     givebackPercentage: number;
+    invitedAt?: string | null;
+    changeRequestMessage?: string | null;
+    reviewPath?: string | null;
     token: string | null;
     acceptPath: string | null;
   }[];
@@ -405,6 +493,21 @@ export interface CampaignDashboardData {
 
 export function fetchCampaignDashboard(slug: string) {
   return fetchJson<CampaignDashboardData>(`/api/manage/campaigns/${slug}`);
+}
+
+export type PartnerInvitationDetail = CampaignDashboardData["invitations"][number];
+
+export function fetchPartnerInvitationDetail(slug: string, invitationId: string | number) {
+  return fetchJson<PartnerInvitationDetail>(
+    `/api/manage/campaigns/${encodeURIComponent(slug)}/invitations/${encodeURIComponent(String(invitationId))}`,
+  );
+}
+
+export function acceptPartnerInvitationChanges(slug: string, invitationId: string | number) {
+  return fetchJson<{ success: boolean; acceptanceStatus: string }>(
+    `/api/manage/campaigns/${encodeURIComponent(slug)}/invitations/${encodeURIComponent(String(invitationId))}/accept-changes`,
+    { method: "POST" },
+  );
 }
 
 export interface ManageCampaignSummary {
@@ -418,11 +521,28 @@ export interface ManageCampaignSummary {
   verifiedVisits: number;
   startDate: string | null;
   endDate: string | null;
+  partnersInvited?: number;
+  partnersPending?: number;
+  partnersChangesRequested?: number;
 }
 
 export function fetchManageCampaigns(nonprofitId?: number) {
   const q = nonprofitId ? `?nonprofitId=${nonprofitId}` : "";
   return fetchJson<ManageCampaignSummary[]>(`/api/manage/campaigns${q}`);
+}
+
+export function publishCampaignNow(slug: string) {
+  return fetchJson<{ success: boolean; status: string; slug: string }>(
+    `/api/manage/campaigns/${encodeURIComponent(slug)}/go-live`,
+    { method: "POST" },
+  );
+}
+
+export function deleteManageCampaign(slug: string) {
+  return fetchJson<{ success: boolean; slug: string }>(
+    `/api/manage/campaigns/${encodeURIComponent(slug)}`,
+    { method: "DELETE" },
+  );
 }
 
 export interface NonprofitPendingInvite {
@@ -440,6 +560,27 @@ export interface NonprofitPendingInvite {
 export function fetchNonprofitPendingInvites(nonprofitId: number) {
   return fetchJson<NonprofitPendingInvite[]>(
     `/api/manage/nonprofits/${nonprofitId}/pending-invites`,
+  );
+}
+
+export interface NonprofitPartnerUpdate {
+  id: number;
+  acceptanceStatus: string;
+  businessName: string;
+  businessEmail: string | null;
+  locationName: string;
+  campaignName: string;
+  campaignSlug: string;
+  methodName: string;
+  givebackPercentage: number;
+  changeRequestMessage: string | null;
+  updatedAt: string;
+  reviewPath: string;
+}
+
+export function fetchNonprofitPartnerUpdates(nonprofitId: number) {
+  return fetchJson<NonprofitPartnerUpdate[]>(
+    `/api/manage/nonprofits/${nonprofitId}/partner-updates`,
   );
 }
 
