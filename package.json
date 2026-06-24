@@ -1,0 +1,20 @@
+{
+  "name": "forkup",
+  "private": true,
+  "version": "0.0.0",
+  "scripts": {
+    "dev": "concurrently \"npm run start:dev --prefix api\" \"npm run dev --prefix web\"",
+    "dev:fresh": "concurrently \"npm run start:dev --prefix api\" \"npm run dev:fresh --prefix web\"",
+    "dev:web": "npm run dev --prefix web",
+    "dev:api": "npm run start:dev --prefix api",
+    "build": "npm run build --prefix web && npm run build --prefix api",
+    "build:web": "npm run build --prefix web",
+    "build:api": "npm run build --prefix api",
+    "db:setup": "npm run db:setup --prefix api",
+    "db:reset": "npm run db:reset --prefix api",
+    "db:deploy:production": "npm run db:deploy:production --prefix api"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

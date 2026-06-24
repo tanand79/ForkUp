@@ -1,0 +1,76 @@
+import type { RowDataPacket } from "mysql2";
+import { ensureInvitationToken } from "../lib/invitations";
+import { isDirectRun, type DbTaskOptions } from "./cli";
+import { pool } from "./pool";
+
+const PATCH_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS invitation_tokens (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    campaign_business_location_id INT NOT NULL UNIQUE,
+    token VARCHAR(64) NOT NULL UNIQUE,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_tokens_cbl
+      FOREIGN KEY (campaign_business_location_id) REFERENCES campaign_business_locations(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS business_acceptances (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    campaign_business_location_id INT NOT NULL UNIQUE,
+    authorized_representative VARCHAR(255) NOT NULL,
+    eligible_sales_rules TEXT NULL,
+    forkup_fee_acknowledged TINYINT(1) NOT NULL DEFAULT 0,
+    net7_acknowledged TINYINT(1) NOT NULL DEFAULT 0,
+    ach_authorized TINYINT(1) NOT NULL DEFAULT 0,
+    billing_contact_name VARCHAR(255) NULL,
+    billing_contact_email VARCHAR(255) NULL,
+    settlement_contact_name VARCHAR(255) NULL,
+    settlement_contact_email VARCHAR(255) NULL,
+    change_request_message TEXT NULL,
+    decline_reason TEXT NULL,
+    accepted_at DATETIME NULL,
+    declined_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_acceptances_cbl
+      FOREIGN KEY (campaign_business_location_id) REFERENCES campaign_business_locations(id) ON DELETE CASCADE
+  )`,
+];
+
+export async function migratePatch(options: DbTaskOptions = {}) {
+  for (const statement of PATCH_STATEMENTS) {
+    await pool.query(statement);
+  }
+
+  await pool.query(
+    `UPDATE businesses SET contact_email = 'ops@sovanabistro.com' WHERE slug = 'sovana-bistro' AND contact_email IS NULL`,
+  );
+  await pool.query(
+    `UPDATE businesses SET contact_email = 'ops@thepear.com' WHERE slug = 'the-pear' AND contact_email IS NULL`,
+  );
+
+  const connection = await pool.getConnection();
+  try {
+    const [rows] = await connection.query<RowDataPacket[]>(
+      `SELECT cbl.id FROM campaign_business_locations cbl
+       LEFT JOIN invitation_tokens it ON it.campaign_business_location_id = cbl.id
+       WHERE it.id IS NULL`,
+    );
+    for (const row of rows) {
+      await ensureInvitationToken(connection, Number(row.id));
+    }
+    console.log(`Backfilled ${rows.length} invitation token(s).`);
+  } finally {
+    connection.release();
+  }
+
+  console.log("Schema patch applied (invitation_tokens, business_acceptances).");
+  if (options.closePool !== false) {
+    await pool.end();
+  }
+}
+
+if (isDirectRun(import.meta.url)) {
+  migratePatch().catch((err) => {
+    console.error("Patch failed:", err);
+    process.exit(1);
+  });
+}
