@@ -1,5 +1,5 @@
 import { Router, type Request } from "express";
-import type { ResultSetHeader, RowDataPacket } from "mysql2";
+import type { PoolClient, QueryResultRow } from "pg";
 import {
   ensureInvitationToken,
   evaluateCampaignInvitationPhase,
@@ -14,7 +14,7 @@ import type { MethodType } from "../types/campaign";
 
 export const businessRouter = Router();
 
-type InvitationRow = RowDataPacket & {
+type InvitationRow = QueryResultRow & {
   id: number;
   campaign_id: number;
   acceptance_status: string;
@@ -131,7 +131,7 @@ function publicInvitationResponse(
   };
 }
 
-type InviteContextRow = RowDataPacket & {
+type InviteContextRow = QueryResultRow & {
   id: number;
   campaign_id: number;
   acceptance_status: string;
@@ -139,13 +139,13 @@ type InviteContextRow = RowDataPacket & {
   contact_email: string | null;
 };
 
-async function loadInviteContext(connection: Awaited<ReturnType<typeof pool.getConnection>>, token: string) {
-  const [rows] = await connection.query<InviteContextRow[]>(
+async function loadInviteContext(connection: PoolClient, token: string) {
+  const { rows: rows } = await connection.query<InviteContextRow>(
     `SELECT cbl.id, cbl.campaign_id, cbl.acceptance_status, cbl.business_id, b.contact_email
      FROM invitation_tokens it
      JOIN campaign_business_locations cbl ON cbl.id = it.campaign_business_location_id
      JOIN businesses b ON b.id = cbl.business_id
-     WHERE it.token = ?`,
+     WHERE it.token = $1`,
     [token],
   );
   return rows[0] ?? null;
@@ -153,7 +153,7 @@ async function loadInviteContext(connection: Awaited<ReturnType<typeof pool.getC
 
 async function assertInviteResponder(
   req: Request,
-  connection: Awaited<ReturnType<typeof pool.getConnection>>,
+  connection: PoolClient,
   token: string,
 ) {
   const user = await resolveAuthUser(bearerToken(req));
@@ -186,21 +186,22 @@ async function assertInviteResponder(
 }
 
 async function linkUserToBusiness(
-  connection: Awaited<ReturnType<typeof pool.getConnection>>,
+  connection: PoolClient,
   userId: number,
   businessId: number,
 ) {
   await connection.query(
-    `INSERT IGNORE INTO organization_users (organization_type, organization_id, user_id, role)
-     VALUES ('business', ?, ?, 'admin')`,
+    `INSERT INTO organization_users (organization_type, organization_id, user_id, role)
+     VALUES ('business', $1, $2, 'admin')
+     ON CONFLICT (organization_type, organization_id, user_id) DO NOTHING`,
     [businessId, userId],
   );
 }
 
 async function fetchInvitationByToken(token: string) {
-  const connection = await pool.getConnection();
+  const connection = await pool.connect();
   try {
-    const [rows] = await connection.query<InvitationRow[]>(
+    const { rows: rows } = await connection.query<InvitationRow>(
       `SELECT
          cbl.id,
          cbl.campaign_id,
@@ -232,7 +233,7 @@ async function fetchInvitationByToken(token: string) {
        JOIN businesses b ON b.id = cbl.business_id
        JOIN business_locations bl ON bl.id = cbl.location_id
        JOIN campaign_methods cm ON cm.id = cbl.method_id
-       WHERE it.token = ?`,
+       WHERE it.token = $1`,
       [token],
     );
     if (rows.length === 0) return null;
@@ -256,8 +257,8 @@ businessRouter.get("/collaborations", async (req, res) => {
     }
 
     const user = await resolveAuthUser(bearerToken(req));
-    const [bizRows] = await pool.query<RowDataPacket[]>(
-      "SELECT id, contact_email FROM businesses WHERE id = ?",
+    const { rows: bizRows } = await pool.query<QueryResultRow>(
+      "SELECT id, contact_email FROM businesses WHERE id = $1",
       [businessId],
     );
     if (bizRows.length === 0) {
@@ -271,9 +272,9 @@ businessRouter.get("/collaborations", async (req, res) => {
       return;
     }
 
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
-      const [rows] = await connection.query<CollaborationRow[]>(
+      const { rows: rows } = await connection.query<CollaborationRow>(
         `SELECT
            cbl.id,
            cbl.campaign_id,
@@ -310,8 +311,8 @@ businessRouter.get("/collaborations", async (req, res) => {
            ON nci.campaign_id = c.id AND nci.business_id = cbl.business_id
          WHERE cbl.acceptance_status != 'declined'
            AND (
-             cbl.business_id = ?
-             OR (? IS NOT NULL AND LOWER(b.contact_email) = ?)
+             cbl.business_id = $1
+             OR ($2::text IS NOT NULL AND LOWER(b.contact_email) = $3)
            )
          ORDER BY c.updated_at DESC, c.campaign_start_date DESC`,
         [businessId, normalizedEmail, normalizedEmail],
@@ -352,9 +353,9 @@ businessRouter.get("/invitations", async (req, res) => {
       return;
     }
 
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
-      const [rows] = await connection.query<InvitationRow[]>(
+      const { rows: rows } = await connection.query<InvitationRow>(
         `SELECT
            cbl.id,
            cbl.campaign_id,
@@ -386,7 +387,7 @@ businessRouter.get("/invitations", async (req, res) => {
          JOIN nonprofits n ON n.id = c.nonprofit_id
          JOIN campaign_methods cm ON cm.id = cbl.method_id
          LEFT JOIN invitation_tokens it ON it.campaign_business_location_id = cbl.id
-         WHERE LOWER(b.contact_email) = ?
+         WHERE LOWER(b.contact_email) = $1
            AND cbl.acceptance_status IN ('invited', 'pending', 'changes_requested')
          ORDER BY c.campaign_start_date ASC`,
         [email],
@@ -426,7 +427,7 @@ businessRouter.get("/invitations/:token", async (req, res) => {
 });
 
 businessRouter.post("/invitations/:token/accept", async (req, res) => {
-  const connection = await pool.getConnection();
+  const connection = await pool.connect();
   try {
     const {
       authorizedRepresentative,
@@ -450,18 +451,18 @@ businessRouter.post("/invitations/:token/accept", async (req, res) => {
       return;
     }
 
-    await connection.beginTransaction();
+    await connection.query("BEGIN");
 
     const access = await assertInviteResponder(req, connection, req.params.token);
     if (!access.ok) {
-      await connection.rollback();
+      await connection.query("ROLLBACK");
       res.status(access.status).json({ error: access.error });
       return;
     }
 
     const invite = access.row;
     if (!["invited", "pending", "changes_requested"].includes(String(invite.acceptance_status))) {
-      await connection.rollback();
+      await connection.query("ROLLBACK");
       res.status(400).json({ error: "This invitation has already been responded to" });
       return;
     }
@@ -475,12 +476,12 @@ businessRouter.post("/invitations/:token/accept", async (req, res) => {
       `UPDATE campaign_business_locations SET
         acceptance_status = 'accepted',
         invite_status = 'accepted',
-        participation_hours = COALESCE(?, participation_hours),
-        eligible_sales_rules = COALESCE(?, eligible_sales_rules),
-        terms_confirmed = 1,
-        ach_authorized = 1,
+        participation_hours = COALESCE($1, participation_hours),
+        eligible_sales_rules = COALESCE($2, eligible_sales_rules),
+        terms_confirmed = TRUE,
+        ach_authorized = TRUE,
         updated_at = NOW()
-       WHERE id = ?`,
+       WHERE id = $3`,
       [
         typeof participationHours === "string" ? participationHours : null,
         typeof eligibleSalesRules === "string" ? eligibleSalesRules : null,
@@ -494,17 +495,17 @@ businessRouter.post("/invitations/:token/accept", async (req, res) => {
         forkup_fee_acknowledged, net7_acknowledged, ach_authorized,
         billing_contact_name, billing_contact_email,
         settlement_contact_name, settlement_contact_email, accepted_at
-      ) VALUES (?, ?, ?, 1, 1, 1, ?, ?, ?, ?, NOW())
-       ON DUPLICATE KEY UPDATE
-        authorized_representative = VALUES(authorized_representative),
-        eligible_sales_rules = VALUES(eligible_sales_rules),
-        forkup_fee_acknowledged = 1,
-        net7_acknowledged = 1,
-        ach_authorized = 1,
-        billing_contact_name = VALUES(billing_contact_name),
-        billing_contact_email = VALUES(billing_contact_email),
-        settlement_contact_name = VALUES(settlement_contact_name),
-        settlement_contact_email = VALUES(settlement_contact_email),
+      ) VALUES ($1, $2, $3, TRUE, TRUE, TRUE, $4, $5, $6, $7, NOW())
+       ON CONFLICT (campaign_business_location_id) DO UPDATE SET
+        authorized_representative = EXCLUDED.authorized_representative,
+        eligible_sales_rules = EXCLUDED.eligible_sales_rules,
+        forkup_fee_acknowledged = TRUE,
+        net7_acknowledged = TRUE,
+        ach_authorized = TRUE,
+        billing_contact_name = EXCLUDED.billing_contact_name,
+        billing_contact_email = EXCLUDED.billing_contact_email,
+        settlement_contact_name = EXCLUDED.settlement_contact_name,
+        settlement_contact_email = EXCLUDED.settlement_contact_email,
         accepted_at = NOW(),
         updated_at = NOW()`,
       [
@@ -520,16 +521,16 @@ businessRouter.post("/invitations/:token/accept", async (req, res) => {
 
     await connection.query(
       `UPDATE businesses SET business_status = 'active', claim_status = 'claimed', updated_at = NOW()
-       WHERE id = (SELECT business_id FROM campaign_business_locations WHERE id = ?)`,
+       WHERE id = (SELECT business_id FROM campaign_business_locations WHERE id = $1)`,
       [cblId],
     );
 
     await evaluateCampaignInvitationPhase(connection, campaignId);
-    await connection.commit();
+    await connection.query("COMMIT");
 
     res.json({ success: true, acceptanceStatus: "accepted" });
   } catch (err) {
-    await connection.rollback();
+    await connection.query("ROLLBACK");
     console.error(err);
     res.status(500).json({ error: "Failed to accept invitation" });
   } finally {
@@ -538,14 +539,14 @@ businessRouter.post("/invitations/:token/accept", async (req, res) => {
 });
 
 businessRouter.post("/invitations/:token/decline", async (req, res) => {
-  const connection = await pool.getConnection();
+  const connection = await pool.connect();
   try {
     const { reason } = req.body as { reason?: string };
-    await connection.beginTransaction();
+    await connection.query("BEGIN");
 
     const access = await assertInviteResponder(req, connection, req.params.token);
     if (!access.ok) {
-      await connection.rollback();
+      await connection.query("ROLLBACK");
       res.status(access.status).json({ error: access.error });
       return;
     }
@@ -559,23 +560,27 @@ businessRouter.post("/invitations/:token/decline", async (req, res) => {
     await connection.query(
       `UPDATE campaign_business_locations SET
         acceptance_status = 'declined', invite_status = 'declined', updated_at = NOW()
-       WHERE id = ?`,
+       WHERE id = $1`,
       [cblId],
     );
 
-    await connection.query<ResultSetHeader>(
+    await connection.query<{ id: number }>(
       `INSERT INTO business_acceptances (campaign_business_location_id, authorized_representative, declined_at, decline_reason)
-       VALUES (?, 'N/A', NOW(), ?)
-       ON DUPLICATE KEY UPDATE declined_at = NOW(), decline_reason = VALUES(decline_reason), updated_at = NOW()`,
+       VALUES ($1, 'N/A', NOW(), $2)
+       ON CONFLICT (campaign_business_location_id) DO UPDATE SET
+         declined_at = NOW(),
+         decline_reason = EXCLUDED.decline_reason,
+         updated_at = NOW()
+       RETURNING id`,
       [cblId, reason ?? null],
     );
 
     await evaluateCampaignInvitationPhase(connection, campaignId);
-    await connection.commit();
+    await connection.query("COMMIT");
 
     res.json({ success: true, acceptanceStatus: "declined" });
   } catch (err) {
-    await connection.rollback();
+    await connection.query("ROLLBACK");
     console.error(err);
     res.status(500).json({ error: "Failed to decline invitation" });
   } finally {
@@ -584,7 +589,7 @@ businessRouter.post("/invitations/:token/decline", async (req, res) => {
 });
 
 businessRouter.post("/invitations/:token/request-changes", async (req, res) => {
-  const connection = await pool.getConnection();
+  const connection = await pool.connect();
   try {
     const { message } = req.body as { message?: string };
     if (!message?.trim()) {
@@ -592,11 +597,11 @@ businessRouter.post("/invitations/:token/request-changes", async (req, res) => {
       return;
     }
 
-    await connection.beginTransaction();
+    await connection.query("BEGIN");
 
     const access = await assertInviteResponder(req, connection, req.params.token);
     if (!access.ok) {
-      await connection.rollback();
+      await connection.query("ROLLBACK");
       res.status(access.status).json({ error: access.error });
       return;
     }
@@ -606,11 +611,11 @@ businessRouter.post("/invitations/:token/request-changes", async (req, res) => {
 
     await linkUserToBusiness(connection, access.user.id, access.businessId);
 
-    const [scopeRows] = await connection.query<RowDataPacket[]>(
+    const { rows: scopeRows } = await connection.query<QueryResultRow>(
       `SELECT cbl.campaign_id, cbl.business_id, b.contact_email
        FROM campaign_business_locations cbl
        JOIN businesses b ON b.id = cbl.business_id
-       WHERE cbl.id = ?`,
+       WHERE cbl.id = $1`,
       [cblId],
     );
     const scope = scopeRows[0];
@@ -619,27 +624,28 @@ businessRouter.post("/invitations/:token/request-changes", async (req, res) => {
     const contactEmail = String(scope?.contact_email ?? "").trim().toLowerCase();
 
     await connection.query(
-      `UPDATE campaign_business_locations cbl
-       JOIN businesses b ON b.id = cbl.business_id
-       SET cbl.acceptance_status = 'changes_requested',
-           cbl.invite_status = 'changes_requested',
-           cbl.updated_at = NOW()
-       WHERE cbl.campaign_id = ?
+      `UPDATE campaign_business_locations AS cbl
+       SET acceptance_status = 'changes_requested',
+           invite_status = 'changes_requested',
+           updated_at = NOW()
+       FROM businesses b
+       WHERE b.id = cbl.business_id
+         AND cbl.campaign_id = $1
          AND (
-           cbl.business_id = ?
-           OR (? != '' AND LOWER(TRIM(b.contact_email)) = ?)
+           cbl.business_id = $2
+           OR ($3::text != '' AND LOWER(TRIM(b.contact_email)) = $4)
          )`,
       [campaignId, businessId, contactEmail, contactEmail],
     );
 
-    const [siblingRows] = await connection.query<RowDataPacket[]>(
+    const { rows: siblingRows } = await connection.query<QueryResultRow>(
       `SELECT cbl.id
        FROM campaign_business_locations cbl
        JOIN businesses b ON b.id = cbl.business_id
-       WHERE cbl.campaign_id = ?
+       WHERE cbl.campaign_id = $1
          AND (
-           cbl.business_id = ?
-           OR (? != '' AND LOWER(TRIM(b.contact_email)) = ?)
+           cbl.business_id = $2
+           OR ($3::text != '' AND LOWER(TRIM(b.contact_email)) = $4)
          )`,
       [campaignId, businessId, contactEmail, contactEmail],
     );
@@ -647,16 +653,18 @@ businessRouter.post("/invitations/:token/request-changes", async (req, res) => {
     for (const row of siblingRows) {
       await connection.query(
         `INSERT INTO business_acceptances (campaign_business_location_id, authorized_representative, change_request_message)
-         VALUES (?, 'Pending', ?)
-         ON DUPLICATE KEY UPDATE change_request_message = VALUES(change_request_message), updated_at = NOW()`,
+         VALUES ($1, 'Pending', $2)
+         ON CONFLICT (campaign_business_location_id) DO UPDATE SET
+           change_request_message = EXCLUDED.change_request_message,
+           updated_at = NOW()`,
         [row.id, messageText],
       );
     }
 
-    await connection.commit();
+    await connection.query("COMMIT");
     res.json({ success: true, acceptanceStatus: "changes_requested" });
   } catch (err) {
-    await connection.rollback();
+    await connection.query("ROLLBACK");
     console.error(err);
     res.status(500).json({ error: "Failed to submit change request" });
   } finally {
@@ -683,7 +691,7 @@ function defaultCampaignDates() {
 }
 
 businessRouter.post("/nonprofit-invites", async (req, res) => {
-  const connection = await pool.getConnection();
+  const connection = await pool.connect();
   try {
     const body = req.body as {
       businessId?: number;
@@ -713,8 +721,8 @@ businessRouter.post("/nonprofit-invites", async (req, res) => {
       return;
     }
 
-    const [bizRows] = await connection.query<RowDataPacket[]>(
-      "SELECT * FROM businesses WHERE id = ?",
+    const { rows: bizRows } = await connection.query<QueryResultRow>(
+      "SELECT * FROM businesses WHERE id = $1",
       [businessId],
     );
     if (bizRows.length === 0) {
@@ -723,8 +731,8 @@ businessRouter.post("/nonprofit-invites", async (req, res) => {
     }
     const business = bizRows[0];
 
-    const [locRows] = await connection.query<RowDataPacket[]>(
-      "SELECT * FROM business_locations WHERE id = ? AND business_id = ?",
+    const { rows: locRows } = await connection.query<QueryResultRow>(
+      "SELECT * FROM business_locations WHERE id = $1 AND business_id = $2",
       [locationId, businessId],
     );
     if (locRows.length === 0) {
@@ -732,8 +740,8 @@ businessRouter.post("/nonprofit-invites", async (req, res) => {
       return;
     }
 
-    const [npRows] = await connection.query<RowDataPacket[]>(
-      "SELECT * FROM nonprofits WHERE id = ?",
+    const { rows: npRows } = await connection.query<QueryResultRow>(
+      "SELECT * FROM nonprofits WHERE id = $1",
       [nonprofitId],
     );
     if (npRows.length === 0) {
@@ -749,11 +757,11 @@ businessRouter.post("/nonprofit-invites", async (req, res) => {
       body.campaignName?.trim() ||
       `${business.business_name} × ${nonprofit.organization_name} — ${methodLabel}`;
 
-    await connection.beginTransaction();
+    await connection.query("BEGIN");
 
     const slug = await uniqueCampaignSlug(campaignName, async (s) => {
-      const [rows] = await connection.query<RowDataPacket[]>(
-        "SELECT id FROM campaigns WHERE slug = ?",
+      const { rows: rows } = await connection.query<QueryResultRow>(
+        "SELECT id FROM campaigns WHERE slug = $1",
         [s],
       );
       return rows.length > 0;
@@ -763,40 +771,40 @@ businessRouter.post("/nonprofit-invites", async (req, res) => {
       body.message?.trim() ||
       `${business.business_name} has invited ${nonprofit.organization_name} to run a ${methodLabel} campaign on ForkUp. Accept this invitation to complete your campaign details and launch.`;
 
-    const [campResult] = await connection.query<ResultSetHeader>(
+    const { rows: campResult } = await connection.query<{ id: number }>(
       `INSERT INTO campaigns (
         slug, nonprofit_id, campaign_name, campaign_story, campaign_goal,
         campaign_start_date, campaign_end_date, campaign_status, cover_image_url,
         invitation_deadline
-      ) VALUES (?, ?, ?, ?, 0, ?, ?, 'draft', '/placeholder-cover.jpg', DATE_SUB(?, INTERVAL 7 DAY))`,
+      ) VALUES ($1, $2, $3, $4, 0, $5, $6, 'draft', '/placeholder-cover.jpg', $7::date - INTERVAL '7 days') RETURNING id`,
       [slug, nonprofitId, campaignName, story, startDate, endDate, startDate],
     );
-    const campaignId = campResult.insertId;
+    const campaignId = campResult[0].id;
 
-    const [methodResult] = await connection.query<ResultSetHeader>(
+    const { rows: methodResult } = await connection.query<{ id: number }>(
       `INSERT INTO campaign_methods (
         campaign_id, method_type, method_name, method_start_date, method_end_date,
         method_status, requires_business_acceptance
-      ) VALUES (?, ?, ?, ?, ?, 'pending_acceptance', 1)`,
+      ) VALUES ($1, $2, $3, $4, $5, 'pending_acceptance', TRUE) RETURNING id`,
       [campaignId, methodType, methodLabel, startDate, endDate],
     );
-    const methodId = methodResult.insertId;
+    const methodId = methodResult[0].id;
 
-    const [cblResult] = await connection.query<ResultSetHeader>(
+    const { rows: cblResult } = await connection.query<{ id: number }>(
       `INSERT INTO campaign_business_locations (
         campaign_id, method_id, business_id, location_id,
         invite_status, acceptance_status, giveback_percentage, terms_confirmed, ach_authorized
-      ) VALUES (?, ?, ?, ?, 'accepted', 'accepted', ?, 1, 1)`,
+      ) VALUES ($1, $2, $3, $4, 'accepted', 'accepted', $5, TRUE, TRUE) RETURNING id`,
       [campaignId, methodId, businessId, locationId, giveback],
     );
-    await ensureInvitationToken(connection, cblResult.insertId);
+    await ensureInvitationToken(connection, cblResult[0].id);
 
     const token = generateInvitationToken();
     await connection.query(
       `INSERT INTO nonprofit_campaign_invitations (
         token, business_id, location_id, nonprofit_id, campaign_id, method_id,
         method_type, giveback_percentage, message
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
       [
         token,
         businessId,
@@ -810,7 +818,7 @@ businessRouter.post("/nonprofit-invites", async (req, res) => {
       ],
     );
 
-    await connection.commit();
+    await connection.query("COMMIT");
 
     res.status(201).json({
       token,
@@ -819,7 +827,7 @@ businessRouter.post("/nonprofit-invites", async (req, res) => {
       campaignName,
     });
   } catch (err) {
-    await connection.rollback();
+    await connection.query("ROLLBACK");
     console.error(err);
     res.status(500).json({ error: "Failed to send nonprofit invitation" });
   } finally {
@@ -829,7 +837,7 @@ businessRouter.post("/nonprofit-invites", async (req, res) => {
 
 businessRouter.get("/nonprofit-invites/:token", async (req, res) => {
   try {
-    const [rows] = await pool.query<RowDataPacket[]>(
+    const { rows: rows } = await pool.query<QueryResultRow>(
       `SELECT
          nci.*,
          b.business_name, b.contact_email AS business_email,
@@ -842,7 +850,7 @@ businessRouter.get("/nonprofit-invites/:token", async (req, res) => {
        JOIN business_locations bl ON bl.id = nci.location_id
        JOIN nonprofits n ON n.id = nci.nonprofit_id
        JOIN campaigns c ON c.id = nci.campaign_id
-       WHERE nci.token = ?`,
+       WHERE nci.token = $1`,
       [req.params.token],
     );
     if (rows.length === 0) {
@@ -892,12 +900,12 @@ businessRouter.get("/nonprofit-invites/:token", async (req, res) => {
 });
 
 businessRouter.post("/nonprofit-invites/:token/accept", async (req, res) => {
-  const connection = await pool.getConnection();
+  const connection = await pool.connect();
   try {
-    await connection.beginTransaction();
+    await connection.query("BEGIN");
 
-    const [rows] = await connection.query<RowDataPacket[]>(
-      `SELECT * FROM nonprofit_campaign_invitations WHERE token = ?`,
+    const { rows: rows } = await connection.query<QueryResultRow>(
+      `SELECT * FROM nonprofit_campaign_invitations WHERE token = $1`,
       [req.params.token],
     );
     if (rows.length === 0) {
@@ -914,28 +922,28 @@ businessRouter.post("/nonprofit-invites/:token/accept", async (req, res) => {
     await connection.query(
       `UPDATE nonprofit_campaign_invitations
        SET invitation_status = 'accepted', responded_at = NOW()
-       WHERE id = ?`,
+       WHERE id = $1`,
       [invite.id],
     );
 
     await connection.query(
-      `UPDATE campaign_methods SET method_status = 'accepted', updated_at = NOW() WHERE id = ?`,
+      `UPDATE campaign_methods SET method_status = 'accepted', updated_at = NOW() WHERE id = $1`,
       [invite.method_id],
     );
 
-    const [campaign] = await connection.query<RowDataPacket[]>(
-      "SELECT slug FROM campaigns WHERE id = ?",
+    const { rows: campaign } = await connection.query<QueryResultRow>(
+      "SELECT slug FROM campaigns WHERE id = $1",
       [invite.campaign_id],
     );
 
-    await connection.commit();
+    await connection.query("COMMIT");
     res.json({
       success: true,
       invitationStatus: "accepted",
       campaignSlug: campaign[0]?.slug,
     });
   } catch (err) {
-    await connection.rollback();
+    await connection.query("ROLLBACK");
     console.error(err);
     res.status(500).json({ error: "Failed to accept invitation" });
   } finally {
@@ -944,13 +952,13 @@ businessRouter.post("/nonprofit-invites/:token/accept", async (req, res) => {
 });
 
 businessRouter.post("/nonprofit-invites/:token/decline", async (req, res) => {
-  const connection = await pool.getConnection();
+  const connection = await pool.connect();
   try {
     const { reason } = req.body as { reason?: string };
-    await connection.beginTransaction();
+    await connection.query("BEGIN");
 
-    const [rows] = await connection.query<RowDataPacket[]>(
-      `SELECT * FROM nonprofit_campaign_invitations WHERE token = ?`,
+    const { rows: rows } = await connection.query<QueryResultRow>(
+      `SELECT * FROM nonprofit_campaign_invitations WHERE token = $1`,
       [req.params.token],
     );
     if (rows.length === 0) {
@@ -966,20 +974,20 @@ businessRouter.post("/nonprofit-invites/:token/decline", async (req, res) => {
 
     await connection.query(
       `UPDATE nonprofit_campaign_invitations
-       SET invitation_status = 'declined', responded_at = NOW(), message = COALESCE(?, message)
-       WHERE id = ?`,
+       SET invitation_status = 'declined', responded_at = NOW(), message = COALESCE($1, message)
+       WHERE id = $2`,
       [reason?.trim() ?? null, invite.id],
     );
 
     await connection.query(
-      `UPDATE campaign_methods SET method_status = 'closed', updated_at = NOW() WHERE id = ?`,
+      `UPDATE campaign_methods SET method_status = 'closed', updated_at = NOW() WHERE id = $1`,
       [invite.method_id],
     );
 
-    await connection.commit();
+    await connection.query("COMMIT");
     res.json({ success: true, invitationStatus: "declined" });
   } catch (err) {
-    await connection.rollback();
+    await connection.query("ROLLBACK");
     console.error(err);
     res.status(500).json({ error: "Failed to decline invitation" });
   } finally {

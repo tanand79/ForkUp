@@ -1,10 +1,10 @@
 import { Router } from "express";
-import type { ResultSetHeader, RowDataPacket } from "mysql2";
+import type { PoolClient, QueryResultRow } from "pg";
 import { pool } from "../db/pool";
 
 export const profilesRouter = Router();
 
-type NonprofitRow = RowDataPacket & {
+type NonprofitRow = QueryResultRow & {
   id: number;
   organization_name: string;
   slug: string;
@@ -54,10 +54,10 @@ profilesRouter.get("/nonprofits/readiness", async (req, res) => {
       return;
     }
 
-    const [rows] = await pool.query<NonprofitRow[]>(
+    const { rows: rows } = await pool.query<NonprofitRow>(
       email
-        ? "SELECT * FROM nonprofits WHERE contact_email = ? LIMIT 1"
-        : "SELECT * FROM nonprofits WHERE slug = ? LIMIT 1",
+        ? "SELECT * FROM nonprofits WHERE contact_email = $1 LIMIT 1"
+        : "SELECT * FROM nonprofits WHERE slug = $1 LIMIT 1",
       [email || slug],
     );
 
@@ -145,13 +145,13 @@ profilesRouter.get("/nonprofits/lookup", async (req, res) => {
     }
 
     const domainPattern = `%${domain}%`;
-    const [rows] = await pool.query<NonprofitRow[]>(
+    const { rows: rows } = await pool.query<NonprofitRow>(
       `SELECT * FROM nonprofits
        WHERE website IS NOT NULL
          AND (
-           LOWER(website) LIKE ?
-           OR LOWER(website) LIKE ?
-           OR LOWER(slug) LIKE ?
+           LOWER(website) LIKE $1
+           OR LOWER(website) LIKE $2
+           OR LOWER(slug) LIKE $3
          )
        ORDER BY organization_name
        LIMIT 10`,
@@ -185,12 +185,12 @@ profilesRouter.get("/nonprofits", async (req, res) => {
     const params: string[] = [];
     let where = "WHERE 1=1";
     if (q) {
-      where += " AND (organization_name LIKE ? OR slug LIKE ? OR contact_email LIKE ?)";
+      where += " AND (organization_name ILIKE $1 OR slug ILIKE $2 OR contact_email ILIKE $3)";
       const like = `%${q}%`;
       params.push(like, like, like);
     }
 
-    const [rows] = await pool.query<NonprofitRow[]>(
+    const { rows: rows } = await pool.query<NonprofitRow>(
       `SELECT * FROM nonprofits ${where} ORDER BY organization_name LIMIT 50`,
       params,
     );
@@ -203,8 +203,8 @@ profilesRouter.get("/nonprofits", async (req, res) => {
 
 profilesRouter.get("/nonprofits/:slug", async (req, res) => {
   try {
-    const [rows] = await pool.query<NonprofitRow[]>(
-      "SELECT * FROM nonprofits WHERE slug = ? LIMIT 1",
+    const { rows: rows } = await pool.query<NonprofitRow>(
+      "SELECT * FROM nonprofits WHERE slug = $1 LIMIT 1",
       [req.params.slug],
     );
     if (rows.length === 0) {
@@ -242,8 +242,8 @@ profilesRouter.post("/nonprofits/claim", async (req, res) => {
     const email = body.contactEmail.trim().toLowerCase();
     const slug = body.existingSlug?.trim() || slugify(body.organizationName);
 
-    const [existing] = await pool.query<NonprofitRow[]>(
-      "SELECT * FROM nonprofits WHERE slug = ? OR contact_email = ? LIMIT 1",
+    const { rows: existing } = await pool.query<NonprofitRow>(
+      "SELECT * FROM nonprofits WHERE slug = $1 OR contact_email = $2 LIMIT 1",
       [slug, email],
     );
 
@@ -251,17 +251,17 @@ profilesRouter.post("/nonprofits/claim", async (req, res) => {
       const row = existing[0];
       await pool.query(
         `UPDATE nonprofits SET
-          organization_name = ?,
-          contact_name = COALESCE(?, contact_name),
-          contact_email = ?,
-          mission = COALESCE(?, mission),
-          cause_category = COALESCE(?, cause_category),
-          website = COALESCE(?, website),
+          organization_name = $1,
+          contact_name = COALESCE($2, contact_name),
+          contact_email = $3,
+          mission = COALESCE($4, mission),
+          cause_category = COALESCE($5, cause_category),
+          website = COALESCE($6, website),
           claim_status = 'claimed',
           profile_status = 'claimed',
           claim_date = COALESCE(claim_date, NOW()),
           updated_at = NOW()
-         WHERE id = ?`,
+         WHERE id = $7`,
         [
           body.organizationName.trim(),
           body.contactName?.trim() ?? null,
@@ -272,19 +272,19 @@ profilesRouter.post("/nonprofits/claim", async (req, res) => {
           row.id,
         ],
       );
-      const [updated] = await pool.query<NonprofitRow[]>(
-        "SELECT * FROM nonprofits WHERE id = ?",
+      const { rows: updated } = await pool.query<NonprofitRow>(
+        "SELECT * FROM nonprofits WHERE id = $1",
         [row.id],
       );
       res.json({ action: "claimed", nonprofit: mapNonprofit(updated[0]) });
       return;
     }
 
-    const [result] = await pool.query<ResultSetHeader>(
+    const { rows: result } = await pool.query<{ id: number }>(
       `INSERT INTO nonprofits (
         organization_name, slug, mission, cause_category, website,
         contact_name, contact_email, verification_status, claim_status, profile_status, claim_date
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'unclaimed', 'claimed', 'claimed', NOW())`,
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'unclaimed', 'claimed', 'claimed', NOW()) RETURNING id`,
       [
         body.organizationName.trim(),
         slug,
@@ -296,9 +296,9 @@ profilesRouter.post("/nonprofits/claim", async (req, res) => {
       ],
     );
 
-    const [created] = await pool.query<NonprofitRow[]>(
-      "SELECT * FROM nonprofits WHERE id = ?",
-      [result.insertId],
+    const { rows: created } = await pool.query<NonprofitRow>(
+      "SELECT * FROM nonprofits WHERE id = $1",
+      [result[0].id],
     );
     res.status(201).json({ action: "created", nonprofit: mapNonprofit(created[0]) });
   } catch (err) {
@@ -307,7 +307,7 @@ profilesRouter.post("/nonprofits/claim", async (req, res) => {
   }
 });
 
-type BusinessRow = RowDataPacket & {
+type BusinessRow = QueryResultRow & {
   id: number;
   business_name: string;
   slug: string;
@@ -320,13 +320,13 @@ type BusinessRow = RowDataPacket & {
   claim_status: string;
   profile_status: string | null;
   default_giveback_percentage: number | null;
-  supports_dine_and_donate: number;
-  supports_shop_and_donate: number;
-  supports_service_giveback: number;
-  supports_guest_bartending: number;
+  supports_dine_and_donate: boolean;
+  supports_shop_and_donate: boolean;
+  supports_service_giveback: boolean;
+  supports_guest_bartending: boolean;
 };
 
-function mapBusiness(row: BusinessRow, locations: RowDataPacket[] = []) {
+function mapBusiness(row: BusinessRow, locations: QueryResultRow[] = []) {
   return {
     id: row.id,
     businessName: row.business_name,
@@ -368,10 +368,10 @@ profilesRouter.get("/businesses/readiness", async (req, res) => {
       return;
     }
 
-    const [rows] = await pool.query<BusinessRow[]>(
+    const { rows: rows } = await pool.query<BusinessRow>(
       email
-        ? "SELECT * FROM businesses WHERE contact_email = ? LIMIT 1"
-        : "SELECT * FROM businesses WHERE slug = ? LIMIT 1",
+        ? "SELECT * FROM businesses WHERE contact_email = $1 LIMIT 1"
+        : "SELECT * FROM businesses WHERE slug = $1 LIMIT 1",
       [email || slug],
     );
 
@@ -400,8 +400,8 @@ profilesRouter.get("/businesses/readiness", async (req, res) => {
     else if (missingFields.length > 0) state = "needs_review";
     else state = "complete";
 
-    const [locations] = await pool.query<RowDataPacket[]>(
-      "SELECT * FROM business_locations WHERE business_id = ? ORDER BY location_name",
+    const { rows: locations } = await pool.query<QueryResultRow>(
+      "SELECT * FROM business_locations WHERE business_id = $1 ORDER BY location_name",
       [biz.id],
     );
 
@@ -429,20 +429,20 @@ profilesRouter.get("/businesses", async (req, res) => {
     const params: string[] = [];
     let where = "WHERE 1=1";
     if (q) {
-      where += " AND (b.business_name LIKE ? OR b.slug LIKE ? OR b.contact_email LIKE ?)";
+      where += " AND (b.business_name ILIKE $1 OR b.slug ILIKE $2 OR b.contact_email ILIKE $3)";
       const like = `%${q}%`;
       params.push(like, like, like);
     }
 
-    const [rows] = await pool.query<BusinessRow[]>(
+    const { rows: rows } = await pool.query<BusinessRow>(
       `SELECT b.* FROM businesses b ${where} ORDER BY b.business_name LIMIT 50`,
       params,
     );
 
     const results = [];
     for (const row of rows) {
-      const [locations] = await pool.query<RowDataPacket[]>(
-        "SELECT * FROM business_locations WHERE business_id = ? ORDER BY location_name",
+      const { rows: locations } = await pool.query<QueryResultRow>(
+        "SELECT * FROM business_locations WHERE business_id = $1 ORDER BY location_name",
         [row.id],
       );
       results.push(mapBusiness(row, locations));
@@ -484,8 +484,8 @@ profilesRouter.post("/businesses/claim", async (req, res) => {
     const email = body.contactEmail.trim().toLowerCase();
     const slug = body.existingSlug?.trim() || slugify(body.businessName);
 
-    const [existing] = await pool.query<BusinessRow[]>(
-      "SELECT * FROM businesses WHERE slug = ? OR contact_email = ? LIMIT 1",
+    const { rows: existing } = await pool.query<BusinessRow>(
+      "SELECT * FROM businesses WHERE slug = $1 OR contact_email = $2 LIMIT 1",
       [slug, email],
     );
 
@@ -493,43 +493,43 @@ profilesRouter.post("/businesses/claim", async (req, res) => {
       const row = existing[0];
       await pool.query(
         `UPDATE businesses SET
-          business_name = ?,
-          contact_name = COALESCE(?, contact_name),
-          contact_email = ?,
-          business_type = COALESCE(?, business_type),
-          website = COALESCE(?, website),
-          supports_dine_and_donate = COALESCE(?, supports_dine_and_donate),
-          supports_shop_and_donate = COALESCE(?, supports_shop_and_donate),
-          supports_service_giveback = COALESCE(?, supports_service_giveback),
-          supports_guest_bartending = COALESCE(?, supports_guest_bartending),
+          business_name = $1,
+          contact_name = COALESCE($2, contact_name),
+          contact_email = $3,
+          business_type = COALESCE($4, business_type),
+          website = COALESCE($5, website),
+          supports_dine_and_donate = COALESCE($6, supports_dine_and_donate),
+          supports_shop_and_donate = COALESCE($7, supports_shop_and_donate),
+          supports_service_giveback = COALESCE($8, supports_service_giveback),
+          supports_guest_bartending = COALESCE($9, supports_guest_bartending),
           claim_status = 'claimed',
           business_status = 'active',
           profile_status = 'claimed',
           claim_date = COALESCE(claim_date, NOW()),
           updated_at = NOW()
-         WHERE id = ?`,
+         WHERE id = $10`,
         [
           body.businessName.trim(),
           body.contactName?.trim() ?? null,
           email,
           body.businessType ?? null,
           body.website ?? null,
-          body.supportsDineAndDonate ? 1 : row.supports_dine_and_donate,
-          body.supportsShopAndDonate ? 1 : row.supports_shop_and_donate,
-          body.supportsServiceGiveback ? 1 : row.supports_service_giveback,
-          body.supportsGuestBartending ? 1 : row.supports_guest_bartending,
+          body.supportsDineAndDonate ? true : row.supports_dine_and_donate,
+          body.supportsShopAndDonate ? true : row.supports_shop_and_donate,
+          body.supportsServiceGiveback ? true : row.supports_service_giveback,
+          body.supportsGuestBartending ? true : row.supports_guest_bartending,
           row.id,
         ],
       );
 
-      const [locCount] = await pool.query<RowDataPacket[]>(
-        "SELECT COUNT(*) AS c FROM business_locations WHERE business_id = ?",
+      const { rows: locCount } = await pool.query<QueryResultRow>(
+        "SELECT COUNT(*) AS c FROM business_locations WHERE business_id = $1",
         [row.id],
       );
       if (Number(locCount[0]?.c ?? 0) === 0) {
         await pool.query(
           `INSERT INTO business_locations (business_id, location_name, city, state)
-           VALUES (?, ?, ?, ?)`,
+           VALUES ($1, $2, $3, $4)`,
           [
             row.id,
             body.locationName?.trim() || "Main Location",
@@ -539,25 +539,25 @@ profilesRouter.post("/businesses/claim", async (req, res) => {
         );
       }
 
-      const [updated] = await pool.query<BusinessRow[]>(
-        "SELECT * FROM businesses WHERE id = ?",
+      const { rows: updated } = await pool.query<BusinessRow>(
+        "SELECT * FROM businesses WHERE id = $1",
         [row.id],
       );
-      const [locations] = await pool.query<RowDataPacket[]>(
-        "SELECT * FROM business_locations WHERE business_id = ? ORDER BY location_name",
+      const { rows: locations } = await pool.query<QueryResultRow>(
+        "SELECT * FROM business_locations WHERE business_id = $1 ORDER BY location_name",
         [row.id],
       );
       res.json({ action: "claimed", business: mapBusiness(updated[0], locations) });
       return;
     }
 
-    const [result] = await pool.query<ResultSetHeader>(
+    const { rows: result } = await pool.query<{ id: number }>(
       `INSERT INTO businesses (
         business_name, slug, business_type, website, contact_name, contact_email,
         business_status, claim_status, profile_status,
         supports_dine_and_donate, supports_shop_and_donate,
         supports_service_giveback, supports_guest_bartending
-      ) VALUES (?, ?, ?, ?, ?, ?, 'active', 'claimed', 'claimed', ?, ?, ?, ?)`,
+      ) VALUES ($1, $2, $3, $4, $5, $6, 'active', 'claimed', 'claimed', $7, $8, $9, $10) RETURNING id`,
       [
         body.businessName.trim(),
         slug,
@@ -565,31 +565,31 @@ profilesRouter.post("/businesses/claim", async (req, res) => {
         body.website ?? null,
         body.contactName?.trim() ?? body.businessName.trim(),
         email,
-        body.supportsDineAndDonate ? 1 : 0,
-        body.supportsShopAndDonate ? 1 : 0,
-        body.supportsServiceGiveback ? 1 : 0,
-        body.supportsGuestBartending ? 1 : 0,
+        Boolean(body.supportsDineAndDonate),
+        Boolean(body.supportsShopAndDonate),
+        Boolean(body.supportsServiceGiveback),
+        Boolean(body.supportsGuestBartending),
       ],
     );
 
     await pool.query(
       `INSERT INTO business_locations (business_id, location_name, city, state)
-       VALUES (?, ?, ?, ?)`,
+       VALUES ($1, $2, $3, $4)`,
       [
-        result.insertId,
+        result[0].id,
         body.locationName?.trim() || "Main Location",
         body.city?.trim() || "TBD",
         body.state?.trim() || "TBD",
       ],
     );
 
-    const [created] = await pool.query<BusinessRow[]>(
-      "SELECT * FROM businesses WHERE id = ?",
-      [result.insertId],
+    const { rows: created } = await pool.query<BusinessRow>(
+      "SELECT * FROM businesses WHERE id = $1",
+      [result[0].id],
     );
-    const [locations] = await pool.query<RowDataPacket[]>(
-      "SELECT * FROM business_locations WHERE business_id = ?",
-      [result.insertId],
+    const { rows: locations } = await pool.query<QueryResultRow>(
+      "SELECT * FROM business_locations WHERE business_id = $1",
+      [result[0].id],
     );
     res.status(201).json({ action: "created", business: mapBusiness(created[0], locations) });
   } catch (err) {
@@ -600,8 +600,8 @@ profilesRouter.post("/businesses/claim", async (req, res) => {
 
 profilesRouter.get("/businesses/:slug", async (req, res) => {
   try {
-    const [bizRows] = await pool.query<RowDataPacket[]>(
-      "SELECT * FROM businesses WHERE slug = ? LIMIT 1",
+    const { rows: bizRows } = await pool.query<QueryResultRow>(
+      "SELECT * FROM businesses WHERE slug = $1 LIMIT 1",
       [req.params.slug],
     );
     if (bizRows.length === 0) {
@@ -609,8 +609,8 @@ profilesRouter.get("/businesses/:slug", async (req, res) => {
       return;
     }
     const biz = bizRows[0];
-    const [locations] = await pool.query<RowDataPacket[]>(
-      "SELECT * FROM business_locations WHERE business_id = ? ORDER BY location_name",
+    const { rows: locations } = await pool.query<QueryResultRow>(
+      "SELECT * FROM business_locations WHERE business_id = $1 ORDER BY location_name",
       [biz.id],
     );
     res.json({

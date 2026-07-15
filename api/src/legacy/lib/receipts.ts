@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
+import type { PoolClient, QueryResultRow } from "pg";
 import {
   calculateDonationPool,
   calculateGivebackBreakdown,
@@ -32,11 +32,11 @@ export function calculateDonation(eligibleSubtotal: number, givebackPercentage: 
 }
 
 export async function approveReceipt(
-  connection: PoolConnection,
+  connection: PoolClient,
   receiptId: number,
   eligibleSubtotal?: number,
 ): Promise<void> {
-  const [rows] = await connection.query<RowDataPacket[]>(
+  const { rows: rows } = await connection.query<QueryResultRow>(
     `SELECT r.*, cbl.giveback_percentage
      FROM receipts r
      LEFT JOIN campaign_business_locations cbl ON
@@ -44,7 +44,7 @@ export async function approveReceipt(
        AND cbl.business_id = r.business_id
        AND cbl.location_id = r.location_id
        AND cbl.method_id = r.method_id
-     WHERE r.id = ?`,
+     WHERE r.id = $1`,
     [receiptId],
   );
   if (rows.length === 0) throw new Error("Receipt not found");
@@ -64,41 +64,41 @@ export async function approveReceipt(
 
   await connection.query(
     `UPDATE receipts SET
-      eligible_subtotal = ?,
-      subtotal = ?,
-      donation_percentage = ?,
-      calculated_donation = ?,
+      eligible_subtotal = $1,
+      subtotal = $2,
+      donation_percentage = $3,
+      calculated_donation = $4,
       ocr_status = 'approved',
       review_status = 'approved',
       approved_at = NOW()
-     WHERE id = ?`,
+     WHERE id = $5`,
     [eligible, eligible, giveback, donation, receiptId],
   );
 
   await connection.query(
     `UPDATE campaigns SET
-      raised = raised + ?,
+      raised = raised + $1,
       verified_visits = verified_visits + 1,
       updated_at = NOW()
-     WHERE id = ?`,
+     WHERE id = $2`,
     [Math.round(donation), receipt.campaign_id],
   );
 
   if (receipt.business_id && receipt.location_id) {
-    const [existing] = await connection.query<RowDataPacket[]>(
+    const { rows: existing } = await connection.query<QueryResultRow>(
       `SELECT id FROM settlements
-       WHERE campaign_id = ? AND business_id = ? AND location_id = ?`,
+       WHERE campaign_id = $1 AND business_id = $2 AND location_id = $3`,
       [receipt.campaign_id, receipt.business_id, receipt.location_id],
     );
 
     if (existing.length > 0) {
       await connection.query(
         `UPDATE settlements SET
-          eligible_sales = eligible_sales + ?,
-          donation_pool = donation_pool + ?,
-          forkup_fee = forkup_fee + ?,
-          net_nonprofit_amount = net_nonprofit_amount + ?
-         WHERE id = ?`,
+          eligible_sales = eligible_sales + $1,
+          donation_pool = donation_pool + $2,
+          forkup_fee = forkup_fee + $3,
+          net_nonprofit_amount = net_nonprofit_amount + $4
+         WHERE id = $5`,
         [
           eligible,
           donation,
@@ -108,12 +108,12 @@ export async function approveReceipt(
         ],
       );
     } else {
-      await connection.query<ResultSetHeader>(
+      await connection.query<{ id: number }>(
         `INSERT INTO settlements (
           campaign_id, business_id, location_id,
           eligible_sales, donation_percentage, donation_pool,
           forkup_fee, net_nonprofit_amount, payment_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending') RETURNING id`,
         [
           receipt.campaign_id,
           receipt.business_id,
@@ -129,9 +129,9 @@ export async function approveReceipt(
   }
 }
 
-export async function rejectReceipt(connection: PoolConnection, receiptId: number): Promise<void> {
+export async function rejectReceipt(connection: PoolClient, receiptId: number): Promise<void> {
   await connection.query(
-    `UPDATE receipts SET ocr_status = 'rejected', review_status = 'rejected' WHERE id = ?`,
+    `UPDATE receipts SET ocr_status = 'rejected', review_status = 'rejected' WHERE id = $1`,
     [receiptId],
   );
 }

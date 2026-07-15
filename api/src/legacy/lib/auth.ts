@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { promisify } from "util";
 import type { Request } from "express";
-import type { RowDataPacket } from "mysql2";
+import type { PoolClient, QueryResultRow } from "pg";
 import { pool } from "../db/pool";
 
 const scrypt = promisify(crypto.scrypt);
@@ -47,11 +47,11 @@ export type AuthUser = {
 export async function resolveAuthUser(token: string | undefined): Promise<AuthUser | null> {
   if (!token?.trim()) return null;
 
-  const [sessions] = await pool.query<RowDataPacket[]>(
+  const { rows: sessions } = await pool.query<QueryResultRow>(
     `SELECT s.user_id, s.expires_at, u.email, u.full_name
      FROM auth_sessions s
      JOIN users u ON u.id = s.user_id
-     WHERE s.token = ?`,
+     WHERE s.token = $1`,
     [token.trim()],
   );
   if (sessions.length === 0) return null;
@@ -60,9 +60,9 @@ export async function resolveAuthUser(token: string | undefined): Promise<AuthUs
   if (new Date(row.expires_at) < new Date()) return null;
 
   const userId = Number(row.user_id);
-  const [orgs] = await pool.query<RowDataPacket[]>(
+  const { rows: orgs } = await pool.query<QueryResultRow>(
     `SELECT organization_type, organization_id, role
-     FROM organization_users WHERE user_id = ?`,
+     FROM organization_users WHERE user_id = $1`,
     [userId],
   );
 

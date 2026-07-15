@@ -7,23 +7,9 @@ import { pool } from "./pool";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export async function migrate(options: DbTaskOptions = {}) {
-  const schema = fs.readFileSync(path.join(__dirname, "schema.sql"), "utf-8");
-  const statements = schema
-    .split(";")
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  for (const statement of statements) {
-    try {
-      await pool.query(statement);
-    } catch (err) {
-      const mysqlErr = err as { errno?: number; code?: string };
-      if (mysqlErr.errno === 1061 || mysqlErr.code === "ER_DUP_KEYNAME") {
-        continue;
-      }
-      throw err;
-    }
-  }
+  const schema = fs.readFileSync(path.join(__dirname, "schema-postgresql.sql"), "utf-8");
+  // PostgreSQL accepts the full script and must parse dollar-quoted PL/pgSQL blocks itself.
+  await pool.query(schema);
 
   console.log("ForkUp V1 database schema applied.");
   if (options.closePool !== false) {
@@ -33,10 +19,9 @@ export async function migrate(options: DbTaskOptions = {}) {
 
 function printProductionHelp() {
   if (process.env.DATABASE_TARGET !== "production") return;
-  console.error("\n--- Hostinger connection failed ---");
-  console.error("Check DATABASE_URL_PRODUCTION in backend/.env (remote IP + encoded password).");
-  console.error("hPanel → Remote MySQL → allow your PC's public IP.");
-  console.error("Or import backend/hostinger-import.sql via phpMyAdmin (see HOSTINGER-DB.md).\n");
+  console.error("\n--- Production PostgreSQL connection failed ---");
+  console.error("Check DATABASE_URL_PRODUCTION in api/.env (host + encoded password).");
+  console.error("Confirm the PostgreSQL host permits connections from this environment.\n");
 }
 
 if (isDirectRun(import.meta.url)) {

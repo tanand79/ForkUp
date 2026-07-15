@@ -1,5 +1,5 @@
 /**
- * Run database tasks against the production Hostinger MySQL database.
+ * Run database tasks against the production PostgreSQL database.
  * Sets NODE_ENV and DATABASE_TARGET before any pool/config imports.
  */
 process.env.NODE_ENV = "production";
@@ -60,12 +60,13 @@ async function run() {
 run().catch((err) => {
   console.error("Production DB task failed:", err);
   const msg = err instanceof Error ? err.message : String(err);
-  if (msg.includes("Access denied") || msg.includes("ECONNREFUSED")) {
+  if (
+    msg.includes("password authentication failed") ||
+    msg.includes("no pg_hba.conf entry") ||
+    msg.includes("ECONNREFUSED")
+  ) {
     console.error(
-      "\nTip: DATABASE_URL_PRODUCTION uses localhost — that only works ON the Hostinger server.\n" +
-        "From your PC: hPanel → Databases → MySQL hostname (e.g. srvXXXX.hstgr.io),\n" +
-        "enable Remote MySQL for your IP, then put that host in backend/.env instead of localhost.\n" +
-        "Or run deploy-db-production.cmd on the server via SSH.",
+      "\nTip: verify the PostgreSQL hostname, credentials, SSL requirements, and network allowlist in DATABASE_URL_PRODUCTION.",
     );
   }
   process.exit(1);

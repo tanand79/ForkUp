@@ -24,7 +24,7 @@ function resolveDatabaseTarget(): DatabaseTarget {
   if (explicit === "local") {
     if (nodeEnvProd) {
       console.warn(
-        "DATABASE_TARGET=local while NODE_ENV=production — registration and auth will fail unless a local MySQL exists. Set DATABASE_TARGET=production on the server.",
+        "DATABASE_TARGET=local while NODE_ENV=production — registration and auth will fail unless a local PostgreSQL database exists. Set DATABASE_TARGET=production on the server.",
       );
     }
     return "local";

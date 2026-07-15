@@ -2,13 +2,13 @@
  * Wipe all local dev data (users, org links, campaigns) and re-seed demo data.
  * Refuses to run against production.
  */
-import type { PoolConnection } from "mysql2/promise";
+import type { PoolClient, QueryResultRow } from "pg";
 import { isDirectRun, type DbTaskOptions } from "./cli";
 import { config } from "../config";
 import { pool } from "./pool";
 import { seed } from "./seed";
 
-/** Child tables first, then parents. FK checks disabled during wipe. */
+/** Tables included in a local-only PostgreSQL reset. */
 const LOCAL_RESET_TABLES = [
   "auth_sessions",
   "organization_users",
@@ -33,19 +33,18 @@ const LOCAL_RESET_TABLES = [
   "users",
 ];
 
-async function wipeLocalTables(connection: PoolConnection) {
-  await connection.query("SET FOREIGN_KEY_CHECKS = 0");
-  for (const table of LOCAL_RESET_TABLES) {
-    try {
-      await connection.query(`DELETE FROM ${table}`);
-    } catch (err) {
-      const mysqlErr = err as { errno?: number; code?: string };
-      // Table may not exist on older local schemas — skip.
-      if (mysqlErr.code === "ER_NO_SUCH_TABLE") continue;
-      throw err;
-    }
+async function wipeLocalTables(connection: PoolClient) {
+  const { rows } = await connection.query<QueryResultRow>(
+    `SELECT tablename
+     FROM pg_tables
+     WHERE schemaname = current_schema() AND tablename = ANY($1::text[])`,
+    [LOCAL_RESET_TABLES],
+  );
+  const existing = new Set(rows.map((row) => String(row.tablename)));
+  const tables = LOCAL_RESET_TABLES.filter((table) => existing.has(table));
+  for (const table of tables) {
+    await connection.query(`DELETE FROM ${table}`);
   }
-  await connection.query("SET FOREIGN_KEY_CHECKS = 1");
 }
 
 export async function resetLocal(options: DbTaskOptions = {}) {
@@ -55,15 +54,15 @@ export async function resetLocal(options: DbTaskOptions = {}) {
     );
   }
 
-  const connection = await pool.getConnection();
+  const connection = await pool.connect();
   try {
-    await connection.beginTransaction();
+    await connection.query("BEGIN");
     console.log("Wiping local database tables…");
     await wipeLocalTables(connection);
-    await connection.commit();
+    await connection.query("COMMIT");
     console.log("Local database wiped.");
   } catch (err) {
-    await connection.rollback();
+    await connection.query("ROLLBACK");
     throw err;
   } finally {
     connection.release();

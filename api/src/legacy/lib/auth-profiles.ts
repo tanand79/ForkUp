@@ -1,4 +1,4 @@
-import type { RowDataPacket } from "mysql2";
+import type { PoolClient, QueryResultRow } from "pg";
 import { pool } from "../db/pool";
 import type { AuthUser } from "./auth";
 
@@ -46,7 +46,7 @@ export type BusinessProfileDto = {
   }[];
 };
 
-function mapNonprofitRow(np: RowDataPacket): NonprofitProfileDto {
+function mapNonprofitRow(np: QueryResultRow): NonprofitProfileDto {
   return {
     id: np.id,
     organizationName: np.organization_name,
@@ -65,14 +65,14 @@ function mapNonprofitRow(np: RowDataPacket): NonprofitProfileDto {
 }
 
 async function loadBusinessById(businessId: number): Promise<BusinessProfileDto | null> {
-  const [bizRows] = await pool.query<RowDataPacket[]>(
-    "SELECT * FROM businesses WHERE id = ? LIMIT 1",
+  const { rows: bizRows } = await pool.query<QueryResultRow>(
+    "SELECT * FROM businesses WHERE id = $1 LIMIT 1",
     [businessId],
   );
   if (bizRows.length === 0) return null;
   const biz = bizRows[0];
-  const [locations] = await pool.query<RowDataPacket[]>(
-    "SELECT * FROM business_locations WHERE business_id = ? ORDER BY location_name",
+  const { rows: locations } = await pool.query<QueryResultRow>(
+    "SELECT * FROM business_locations WHERE business_id = $1 ORDER BY location_name",
     [biz.id],
   );
   return {
@@ -106,8 +106,8 @@ async function loadBusinessById(businessId: number): Promise<BusinessProfileDto 
 }
 
 async function loadNonprofitById(nonprofitId: number): Promise<NonprofitProfileDto | null> {
-  const [rows] = await pool.query<RowDataPacket[]>(
-    "SELECT * FROM nonprofits WHERE id = ? LIMIT 1",
+  const { rows: rows } = await pool.query<QueryResultRow>(
+    "SELECT * FROM nonprofits WHERE id = $1 LIMIT 1",
     [nonprofitId],
   );
   if (rows.length === 0) return null;
@@ -128,8 +128,8 @@ export async function loadUserNonprofitProfiles(user: AuthUser): Promise<Nonprof
   }
 
   if (profiles.length === 0) {
-    const [rows] = await pool.query<RowDataPacket[]>(
-      "SELECT * FROM nonprofits WHERE LOWER(contact_email) = ? LIMIT 1",
+    const { rows: rows } = await pool.query<QueryResultRow>(
+      "SELECT * FROM nonprofits WHERE LOWER(contact_email) = $1 LIMIT 1",
       [user.email.toLowerCase()],
     );
     if (rows.length > 0) {
@@ -154,8 +154,8 @@ export async function loadUserBusinessProfiles(user: AuthUser): Promise<Business
   }
 
   if (profiles.length === 0) {
-    const [bizRows] = await pool.query<RowDataPacket[]>(
-      "SELECT * FROM businesses WHERE LOWER(contact_email) = ? LIMIT 1",
+    const { rows: bizRows } = await pool.query<QueryResultRow>(
+      "SELECT * FROM businesses WHERE LOWER(contact_email) = $1 LIMIT 1",
       [user.email.toLowerCase()],
     );
     if (bizRows.length > 0) {

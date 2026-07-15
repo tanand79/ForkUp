@@ -1,4 +1,4 @@
-import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
+import type { PoolClient, QueryResultRow } from "pg";
 import { isDirectRun, type DbTaskOptions } from "./cli";
 import { pool } from "./pool";
 
@@ -338,25 +338,23 @@ const SEED_TABLES = [
   "nonprofits",
 ];
 
-async function resetPartialSeed(connection: PoolConnection) {
-  await connection.query("SET FOREIGN_KEY_CHECKS = 0");
+async function resetPartialSeed(connection: PoolClient) {
   for (const table of SEED_TABLES) {
     await connection.query(`DELETE FROM ${table}`);
   }
-  await connection.query("SET FOREIGN_KEY_CHECKS = 1");
 }
 
 export async function seed(options: DbTaskOptions & { force?: boolean } = {}) {
-  const connection = await pool.getConnection();
+  const connection = await pool.connect();
   try {
-    await connection.beginTransaction();
+    await connection.query("BEGIN");
 
-    const [existing] = await connection.query<RowDataPacket[]>(
+    const { rows: existing } = await connection.query<QueryResultRow>(
       "SELECT COUNT(*) AS count FROM campaigns",
     );
     if (!options.force && Number(existing[0].count) > 0) {
       console.log("Campaigns already seeded, skipping.");
-      await connection.rollback();
+      await connection.query("ROLLBACK");
       return;
     }
 
@@ -367,7 +365,7 @@ export async function seed(options: DbTaskOptions & { force?: boolean } = {}) {
       await connection.query("DELETE FROM organization_users");
       await connection.query("DELETE FROM users");
     } else {
-      const [nonprofitRows] = await connection.query<RowDataPacket[]>(
+      const { rows: nonprofitRows } = await connection.query<QueryResultRow>(
         "SELECT COUNT(*) AS count FROM nonprofits",
       );
       if (Number(nonprofitRows[0].count) > 0) {
@@ -378,24 +376,24 @@ export async function seed(options: DbTaskOptions & { force?: boolean } = {}) {
 
     const nonprofitIds = new Map<string, number>();
     for (const np of nonprofits) {
-      const [result] = await connection.query<ResultSetHeader>(
+      const { rows: result } = await connection.query<{ id: number }>(
         `INSERT INTO nonprofits (organization_name, slug, mission, cause_category, verification_status, claim_status)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
         [np.organization_name, np.slug, np.mission, np.cause_category, np.verification_status, "claimed"],
       );
-      nonprofitIds.set(np.slug, result.insertId);
+      nonprofitIds.set(np.slug, result[0].id);
     }
 
     const businessIds = new Map<string, number>();
     const locationIds = new Map<string, number>();
 
     for (const biz of businesses) {
-      const [result] = await connection.query<ResultSetHeader>(
+      const { rows: result } = await connection.query<{ id: number }>(
         `INSERT INTO businesses (
           business_name, slug, business_type, contact_email, default_giveback_percentage,
           supports_dine_and_donate, supports_shop_and_donate, supports_service_giveback,
           supports_guest_bartending, business_status, claim_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 'claimed')`,
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active', 'claimed') RETURNING id`,
         [
           biz.business_name,
           biz.slug,
@@ -408,15 +406,15 @@ export async function seed(options: DbTaskOptions & { force?: boolean } = {}) {
           biz.supports_guest_bartending,
         ],
       );
-      businessIds.set(biz.slug, result.insertId);
+      businessIds.set(biz.slug, result[0].id);
 
       for (const loc of biz.locations) {
-        const [locResult] = await connection.query<ResultSetHeader>(
+        const { rows: locResult } = await connection.query<{ id: number }>(
           `INSERT INTO business_locations (business_id, location_name, city, state, reservation_url)
-           VALUES (?, ?, ?, ?, ?)`,
-          [result.insertId, loc.location_name, loc.city, loc.state, loc.reservation_url ?? null],
+           VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+          [result[0].id, loc.location_name, loc.city, loc.state, loc.reservation_url ?? null],
         );
-        locationIds.set(`${biz.slug}:${loc.location_name}`, locResult.insertId);
+        locationIds.set(`${biz.slug}:${loc.location_name}`, locResult[0].id);
       }
     }
 
@@ -424,12 +422,12 @@ export async function seed(options: DbTaskOptions & { force?: boolean } = {}) {
       const nonprofitId = nonprofitIds.get(campaign.nonprofit_slug);
       if (!nonprofitId) continue;
 
-      const [campResult] = await connection.query<ResultSetHeader>(
+      const { rows: campResult } = await connection.query<{ id: number }>(
         `INSERT INTO campaigns (
           slug, nonprofit_id, campaign_name, campaign_story, campaign_goal,
           campaign_start_date, campaign_end_date, campaign_status, cover_image_url,
           raised, supporters_going, expected_guests, verified_visits, top_event, terms_accepted
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, TRUE) RETURNING id`,
         [
           campaign.slug,
           nonprofitId,
@@ -447,14 +445,14 @@ export async function seed(options: DbTaskOptions & { force?: boolean } = {}) {
           campaign.top_event,
         ],
       );
-      const campaignId = campResult.insertId;
+      const campaignId = campResult[0].id;
 
       const methodIds: number[] = [];
       for (const method of campaign.methods) {
-        const [methodResult] = await connection.query<ResultSetHeader>(
+        const { rows: methodResult } = await connection.query<{ id: number }>(
           `INSERT INTO campaign_methods (
             campaign_id, method_type, method_name, method_status, requires_business_acceptance
-          ) VALUES (?, ?, ?, ?, ?)`,
+          ) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
           [
             campaignId,
             method.method_type,
@@ -463,7 +461,7 @@ export async function seed(options: DbTaskOptions & { force?: boolean } = {}) {
             method.requires_business_acceptance,
           ],
         );
-        methodIds.push(methodResult.insertId);
+        methodIds.push(methodResult[0].id);
       }
 
       const primaryMethodId = methodIds[0];
@@ -479,7 +477,7 @@ export async function seed(options: DbTaskOptions & { force?: boolean } = {}) {
             campaign_id, method_id, business_id, location_id,
             invite_status, acceptance_status, giveback_percentage,
             participation_hours, terms_confirmed, ach_authorized
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`,
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, TRUE)`,
           [
             campaignId,
             primaryMethodId,
@@ -514,16 +512,16 @@ export async function seed(options: DbTaskOptions & { force?: boolean } = {}) {
       for (const action of successActions) {
         await connection.query(
           `INSERT INTO success_engine_actions (campaign_id, action_type, channel, title, content, status)
-           VALUES (?, ?, 'email', ?, ?, 'ready')`,
+           VALUES ($1, $2, 'email', $3, $4, 'ready')`,
           [campaignId, action.action_type, action.title, action.content],
         );
       }
     }
 
-    await connection.commit();
+    await connection.query("COMMIT");
     console.log(`Seeded ${nonprofits.length} nonprofits, ${businesses.length} businesses, ${campaigns.length} campaigns.`);
   } catch (err) {
-    await connection.rollback();
+    await connection.query("ROLLBACK");
     throw err;
   } finally {
     connection.release();

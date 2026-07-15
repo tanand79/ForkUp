@@ -1,5 +1,5 @@
 import { Router } from "express";
-import type { ResultSetHeader, RowDataPacket } from "mysql2";
+import type { PoolClient, QueryResultRow } from "pg";
 import {
   bearerToken,
   generateSessionToken,
@@ -36,8 +36,8 @@ authRouter.get("/check-email", async (req, res) => {
       return;
     }
 
-    const [existing] = await pool.query<RowDataPacket[]>(
-      "SELECT id FROM users WHERE email = ?",
+    const { rows: existing } = await pool.query<QueryResultRow>(
+      "SELECT id FROM users WHERE email = $1",
       [email],
     );
 
@@ -101,8 +101,8 @@ authRouter.post("/register", async (req, res) => {
       return;
     }
 
-    const [existing] = await pool.query<RowDataPacket[]>(
-      "SELECT id FROM users WHERE email = ?",
+    const { rows: existing } = await pool.query<QueryResultRow>(
+      "SELECT id FROM users WHERE email = $1",
       [normalizedEmail],
     );
     if (existing.length > 0) {
@@ -111,11 +111,11 @@ authRouter.post("/register", async (req, res) => {
     }
 
     const passwordHash = await hashPassword(password);
-    const [userResult] = await pool.query<ResultSetHeader>(
-      "INSERT INTO users (email, password_hash, full_name) VALUES (?, ?, ?)",
+    const { rows: userResult } = await pool.query<{ id: number }>(
+      "INSERT INTO users (email, password_hash, full_name) VALUES ($1, $2, $3) RETURNING id",
       [normalizedEmail, passwordHash, fullName?.trim() ?? null],
     );
-    const userId = userResult.insertId;
+    const userId = userResult[0].id;
 
     if (organizationType && organizationId) {
       const orgRole = ["owner", "admin", "manager", "viewer"].includes(role ?? "")
@@ -123,14 +123,14 @@ authRouter.post("/register", async (req, res) => {
         : "admin";
       await pool.query(
         `INSERT INTO organization_users (organization_type, organization_id, user_id, role)
-         VALUES (?, ?, ?, ?)`,
+         VALUES ($1, $2, $3, $4)`,
         [organizationType, organizationId, userId, orgRole],
       );
     }
 
     const token = generateSessionToken();
     await pool.query(
-      "INSERT INTO auth_sessions (user_id, token, expires_at) VALUES (?, ?, ?)",
+      "INSERT INTO auth_sessions (user_id, token, expires_at) VALUES ($1, $2, $3)",
       [userId, token, sessionExpiry()],
     );
 
@@ -151,8 +151,8 @@ authRouter.post("/login", async (req, res) => {
       return;
     }
 
-    const [rows] = await pool.query<RowDataPacket[]>(
-      "SELECT id, password_hash FROM users WHERE email = ?",
+    const { rows: rows } = await pool.query<QueryResultRow>(
+      "SELECT id, password_hash FROM users WHERE email = $1",
       [normalizedEmail],
     );
     if (rows.length === 0) {
@@ -168,7 +168,7 @@ authRouter.post("/login", async (req, res) => {
 
     const token = generateSessionToken();
     await pool.query(
-      "INSERT INTO auth_sessions (user_id, token, expires_at) VALUES (?, ?, ?)",
+      "INSERT INTO auth_sessions (user_id, token, expires_at) VALUES ($1, $2, $3)",
       [rows[0].id, token, sessionExpiry()],
     );
 
@@ -184,7 +184,7 @@ authRouter.post("/logout", async (req, res) => {
   try {
     const token = bearerToken(req);
     if (token) {
-      await pool.query("DELETE FROM auth_sessions WHERE token = ?", [token]);
+      await pool.query("DELETE FROM auth_sessions WHERE token = $1", [token]);
     }
     res.json({ success: true });
   } catch (err) {
@@ -232,8 +232,9 @@ authRouter.post("/link-organization", async (req, res) => {
 
     await pool.query(
       `INSERT INTO organization_users (organization_type, organization_id, user_id, role)
-       VALUES (?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE role = VALUES(role)`,
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (organization_type, organization_id, user_id)
+       DO UPDATE SET role = EXCLUDED.role`,
       [organizationType, organizationId, user.id, orgRole],
     );
 

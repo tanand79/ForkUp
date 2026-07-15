@@ -1,5 +1,5 @@
 import { Router } from "express";
-import type { ResultSetHeader, RowDataPacket } from "mysql2";
+import type { PoolClient, QueryResultRow } from "pg";
 import crypto from "crypto";
 import { pool } from "../db/pool";
 
@@ -11,7 +11,7 @@ function trackingCode(): string {
   return crypto.randomBytes(4).toString("hex");
 }
 
-function mapParticipant(row: RowDataPacket, campaignSlug: string) {
+function mapParticipant(row: QueryResultRow, campaignSlug: string) {
   const code = row.tracking_code as string;
   return {
     id: row.id,
@@ -34,8 +34,8 @@ function mapParticipant(row: RowDataPacket, campaignSlug: string) {
 }
 
 async function campaignIdFromSlug(slug: string): Promise<number | null> {
-  const [rows] = await pool.query<RowDataPacket[]>(
-    "SELECT id FROM campaigns WHERE slug = ?",
+  const { rows: rows } = await pool.query<QueryResultRow>(
+    "SELECT id FROM campaigns WHERE slug = $1",
     [slug],
   );
   return rows.length > 0 ? Number(rows[0].id) : null;
@@ -45,8 +45,8 @@ async function methodIdForType(
   campaignId: number,
   methodType: "ambassador_fundraising" | "guest_bartending_event",
 ): Promise<number | null> {
-  const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT id FROM campaign_methods WHERE campaign_id = ? AND method_type = ? LIMIT 1`,
+  const { rows: rows } = await pool.query<QueryResultRow>(
+    `SELECT id FROM campaign_methods WHERE campaign_id = $1 AND method_type = $2 LIMIT 1`,
     [campaignId, methodType],
   );
   return rows.length > 0 ? Number(rows[0].id) : null;
@@ -61,8 +61,8 @@ participantsRouter.get("/", async (req, res) => {
       return;
     }
 
-    const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT * FROM campaign_participants WHERE campaign_id = ? ORDER BY created_at DESC`,
+    const { rows: rows } = await pool.query<QueryResultRow>(
+      `SELECT * FROM campaign_participants WHERE campaign_id = $1 ORDER BY created_at DESC`,
       [campaignId],
     );
 
@@ -110,12 +110,12 @@ participantsRouter.post("/", async (req, res) => {
     const code = trackingCode();
     const sharePath = `/campaign/${slug}?ref=${code}`;
 
-    const [result] = await pool.query<ResultSetHeader>(
+    const { rows: result } = await pool.query<{ id: number }>(
       `INSERT INTO campaign_participants (
         campaign_id, method_id, participant_type, name, email, role_label,
         status, personal_share_link, tracking_code, leaderboard_enabled,
         business_id, location_id, event_date, event_start_time, event_end_time
-      ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, 1, ?, ?, ?, ?, ?)`,
+      ) VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, TRUE, $9, $10, $11, $12, $13) RETURNING id`,
       [
         campaignId,
         methodId,
@@ -133,9 +133,9 @@ participantsRouter.post("/", async (req, res) => {
       ],
     );
 
-    const [created] = await pool.query<RowDataPacket[]>(
-      "SELECT * FROM campaign_participants WHERE id = ?",
-      [result.insertId],
+    const { rows: created } = await pool.query<QueryResultRow>(
+      "SELECT * FROM campaign_participants WHERE id = $1",
+      [result[0].id],
     );
 
     res.status(201).json(mapParticipant(created[0], slug));
@@ -155,7 +155,7 @@ participantsRouter.delete("/:participantId", async (req, res) => {
     }
 
     await pool.query(
-      "DELETE FROM campaign_participants WHERE id = ? AND campaign_id = ?",
+      "DELETE FROM campaign_participants WHERE id = $1 AND campaign_id = $2",
       [req.params.participantId, campaignId],
     );
     res.json({ success: true });

@@ -1,115 +1,117 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import type { RowDataPacket } from "mysql2";
 import { isDirectRun, type DbTaskOptions } from "./cli";
 import { pool } from "./pool";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 async function columnExists(table: string, column: string): Promise<boolean> {
-  const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT 1 FROM information_schema.COLUMNS
-     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
+  const { rowCount } = await pool.query(
+    `SELECT 1
+     FROM information_schema.columns
+     WHERE table_schema = current_schema()
+       AND table_name = $1
+       AND column_name = $2`,
     [table, column],
   );
-  return rows.length > 0;
+  return (rowCount ?? 0) > 0;
 }
 
 const PROFILE_ALTERATIONS: { table: string; column: string; ddl: string }[] = [
   {
     table: "nonprofits",
     column: "facebook_url",
-    ddl: "ALTER TABLE nonprofits ADD COLUMN facebook_url VARCHAR(512) NULL",
+    ddl: "ALTER TABLE nonprofits ADD COLUMN facebook_url VARCHAR(512)",
   },
   {
     table: "nonprofits",
     column: "instagram_url",
-    ddl: "ALTER TABLE nonprofits ADD COLUMN instagram_url VARCHAR(512) NULL",
+    ddl: "ALTER TABLE nonprofits ADD COLUMN instagram_url VARCHAR(512)",
   },
   {
     table: "nonprofits",
     column: "linkedin_url",
-    ddl: "ALTER TABLE nonprofits ADD COLUMN linkedin_url VARCHAR(512) NULL",
+    ddl: "ALTER TABLE nonprofits ADD COLUMN linkedin_url VARCHAR(512)",
   },
   {
     table: "nonprofits",
     column: "tiktok_url",
-    ddl: "ALTER TABLE nonprofits ADD COLUMN tiktok_url VARCHAR(512) NULL",
+    ddl: "ALTER TABLE nonprofits ADD COLUMN tiktok_url VARCHAR(512)",
   },
   {
     table: "nonprofits",
     column: "youtube_url",
-    ddl: "ALTER TABLE nonprofits ADD COLUMN youtube_url VARCHAR(512) NULL",
+    ddl: "ALTER TABLE nonprofits ADD COLUMN youtube_url VARCHAR(512)",
   },
   {
     table: "nonprofits",
     column: "profile_status",
-    ddl: `ALTER TABLE nonprofits ADD COLUMN profile_status ENUM(
-      'preloaded', 'invited', 'claimed', 'verified', 'active', 'inactive'
-    ) NOT NULL DEFAULT 'preloaded'`,
+    ddl: `ALTER TABLE nonprofits
+      ADD COLUMN profile_status VARCHAR(20) NOT NULL DEFAULT 'preloaded'
+      CHECK (profile_status IN ('preloaded', 'invited', 'claimed', 'verified', 'active', 'inactive'))`,
   },
   {
     table: "nonprofits",
     column: "claimed_by_user_id",
-    ddl: "ALTER TABLE nonprofits ADD COLUMN claimed_by_user_id INT NULL",
+    ddl: "ALTER TABLE nonprofits ADD COLUMN claimed_by_user_id INTEGER",
   },
   {
     table: "nonprofits",
     column: "claim_date",
-    ddl: "ALTER TABLE nonprofits ADD COLUMN claim_date DATETIME NULL",
+    ddl: "ALTER TABLE nonprofits ADD COLUMN claim_date TIMESTAMP",
   },
   {
     table: "nonprofits",
     column: "verification_date",
-    ddl: "ALTER TABLE nonprofits ADD COLUMN verification_date DATETIME NULL",
+    ddl: "ALTER TABLE nonprofits ADD COLUMN verification_date TIMESTAMP",
   },
   {
     table: "businesses",
     column: "facebook_url",
-    ddl: "ALTER TABLE businesses ADD COLUMN facebook_url VARCHAR(512) NULL",
+    ddl: "ALTER TABLE businesses ADD COLUMN facebook_url VARCHAR(512)",
   },
   {
     table: "businesses",
     column: "instagram_url",
-    ddl: "ALTER TABLE businesses ADD COLUMN instagram_url VARCHAR(512) NULL",
+    ddl: "ALTER TABLE businesses ADD COLUMN instagram_url VARCHAR(512)",
   },
   {
     table: "businesses",
     column: "linkedin_url",
-    ddl: "ALTER TABLE businesses ADD COLUMN linkedin_url VARCHAR(512) NULL",
+    ddl: "ALTER TABLE businesses ADD COLUMN linkedin_url VARCHAR(512)",
   },
   {
     table: "businesses",
     column: "tiktok_url",
-    ddl: "ALTER TABLE businesses ADD COLUMN tiktok_url VARCHAR(512) NULL",
+    ddl: "ALTER TABLE businesses ADD COLUMN tiktok_url VARCHAR(512)",
   },
   {
     table: "businesses",
     column: "profile_status",
-    ddl: `ALTER TABLE businesses ADD COLUMN profile_status ENUM(
-      'preloaded', 'invited', 'claimed', 'verified', 'pending_onboarding', 'active', 'inactive'
-    ) NOT NULL DEFAULT 'preloaded'`,
+    ddl: `ALTER TABLE businesses
+      ADD COLUMN profile_status VARCHAR(30) NOT NULL DEFAULT 'preloaded'
+      CHECK (profile_status IN ('preloaded', 'invited', 'claimed', 'verified', 'pending_onboarding', 'active', 'inactive'))`,
   },
   {
     table: "businesses",
     column: "claimed_by_user_id",
-    ddl: "ALTER TABLE businesses ADD COLUMN claimed_by_user_id INT NULL",
+    ddl: "ALTER TABLE businesses ADD COLUMN claimed_by_user_id INTEGER",
   },
   {
     table: "businesses",
     column: "claim_date",
-    ddl: "ALTER TABLE businesses ADD COLUMN claim_date DATETIME NULL",
+    ddl: "ALTER TABLE businesses ADD COLUMN claim_date TIMESTAMP",
   },
   {
     table: "businesses",
     column: "verification_date",
-    ddl: "ALTER TABLE businesses ADD COLUMN verification_date DATETIME NULL",
+    ddl: "ALTER TABLE businesses ADD COLUMN verification_date TIMESTAMP",
   },
   {
     table: "campaigns",
     column: "created_by_user_id",
-    ddl: "ALTER TABLE campaigns ADD COLUMN created_by_user_id INT NULL",
+    ddl: "ALTER TABLE campaigns ADD COLUMN created_by_user_id INTEGER",
   },
 ];
 
@@ -139,22 +141,8 @@ async function applyProfileAlterations() {
 }
 
 export async function migrateFoundation(options: DbTaskOptions = {}) {
-  const schema = fs.readFileSync(path.join(__dirname, "schema-foundation.sql"), "utf-8");
-  const statements = schema
-    .split(";")
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  for (const statement of statements) {
-    try {
-      await pool.query(statement);
-    } catch (err) {
-      const mysqlErr = err as { errno?: number; code?: string };
-      if (mysqlErr.errno === 1061 || mysqlErr.code === "ER_DUP_KEYNAME") continue;
-      throw err;
-    }
-  }
-
+  const schema = fs.readFileSync(path.join(__dirname, "schema-postgresql.sql"), "utf-8");
+  await pool.query(schema);
   await applyProfileAlterations();
 
   console.log("ForkUp foundation schema applied (users, donations, imports, profile fields).");

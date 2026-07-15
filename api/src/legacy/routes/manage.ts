@@ -1,5 +1,5 @@
 import { Router } from "express";
-import type { RowDataPacket } from "mysql2";
+import type { PoolClient, QueryResultRow } from "pg";
 import { pool } from "../db/pool";
 import { toDateOnlyString } from "../lib/date-only";
 import { CHANGE_REQUEST_MESSAGE_SELECT } from "../lib/change-request-message";
@@ -25,7 +25,7 @@ const PARTNER_STATUS_PRIORITY: Record<string, number> = {
   declined: 1,
 };
 
-type PartnerInviteRow = RowDataPacket & {
+type PartnerInviteRow = QueryResultRow & {
   id: number;
   acceptance_status: string;
   contact_email?: string | null;
@@ -72,7 +72,7 @@ function dedupePartnerInvitations<T extends PartnerInviteRow>(rows: T[]): T[] {
   return [...best.values()];
 }
 
-function mapPartnerInvitation(inv: RowDataPacket, campaignSlug: string) {
+function mapPartnerInvitation(inv: QueryResultRow, campaignSlug: string) {
   return {
     id: inv.id,
     businessName: inv.business_name,
@@ -93,7 +93,7 @@ function mapPartnerInvitation(inv: RowDataPacket, campaignSlug: string) {
   };
 }
 
-type CampaignRow = RowDataPacket & {
+type CampaignRow = QueryResultRow & {
   id: number;
   slug: string;
   campaign_name: string;
@@ -111,14 +111,14 @@ type CampaignRow = RowDataPacket & {
 
 manageRouter.get("/campaigns/:slug", async (req, res) => {
   try {
-    const [campaigns] = await pool.query<CampaignRow[]>(
+    const { rows: campaigns } = await pool.query<CampaignRow>(
       `SELECT c.id, c.slug, c.campaign_name, c.campaign_status, c.campaign_goal,
               c.raised, c.supporters_going, c.expected_guests, c.verified_visits,
               c.campaign_start_date, c.campaign_end_date, c.invitation_deadline,
               n.organization_name
        FROM campaigns c
        JOIN nonprofits n ON n.id = c.nonprofit_id
-       WHERE c.slug = ?`,
+       WHERE c.slug = $1`,
       [req.params.slug],
     );
     if (campaigns.length === 0) {
@@ -128,13 +128,13 @@ manageRouter.get("/campaigns/:slug", async (req, res) => {
 
     const campaign = campaigns[0];
 
-    const [methods] = await pool.query<RowDataPacket[]>(
+    const { rows: methods } = await pool.query<QueryResultRow>(
       `SELECT id, method_type, method_name, method_status
-       FROM campaign_methods WHERE campaign_id = ? ORDER BY id`,
+       FROM campaign_methods WHERE campaign_id = $1 ORDER BY id`,
       [campaign.id],
     );
 
-    const [invitations] = await pool.query<RowDataPacket[]>(
+    const { rows: invitations } = await pool.query<QueryResultRow>(
       `SELECT
          cbl.id,
          cbl.acceptance_status,
@@ -157,7 +157,7 @@ manageRouter.get("/campaigns/:slug", async (req, res) => {
        JOIN campaign_methods cm ON cm.id = cbl.method_id
        LEFT JOIN invitation_tokens it ON it.campaign_business_location_id = cbl.id
        LEFT JOIN business_acceptances ba ON ba.campaign_business_location_id = cbl.id
-       WHERE cbl.campaign_id = ?
+       WHERE cbl.campaign_id = $1
        ORDER BY cbl.updated_at DESC, b.business_name, bl.location_name`,
       [campaign.id],
     );
@@ -166,9 +166,9 @@ manageRouter.get("/campaigns/:slug", async (req, res) => {
       invitations as PartnerInviteRow[],
     );
 
-    const [donationStats] = await pool.query<RowDataPacket[]>(
+    const { rows: donationStats } = await pool.query<QueryResultRow>(
       `SELECT COUNT(*) AS count, COALESCE(SUM(amount), 0) AS total
-       FROM donations WHERE campaign_id = ? AND donation_type = 'virtual'`,
+       FROM donations WHERE campaign_id = $1 AND donation_type = 'virtual'`,
       [campaign.id],
     );
 
@@ -177,11 +177,11 @@ manageRouter.get("/campaigns/:slug", async (req, res) => {
       name: campaign.campaign_name,
       nonprofit: campaign.organization_name,
       status: campaign.campaign_status,
-      goal: campaign.campaign_goal,
-      raised: campaign.raised,
-      supportersGoing: campaign.supporters_going,
-      expectedGuests: campaign.expected_guests,
-      verifiedVisits: campaign.verified_visits,
+      goal: Number(campaign.campaign_goal),
+      raised: Number(campaign.raised),
+      supportersGoing: Number(campaign.supporters_going),
+      expectedGuests: Number(campaign.expected_guests),
+      verifiedVisits: Number(campaign.verified_visits),
       startDate: toDateOnlyString(campaign.campaign_start_date),
       endDate: toDateOnlyString(campaign.campaign_end_date),
       invitationDeadline: toDateOnlyString(campaign.invitation_deadline),
@@ -213,7 +213,7 @@ manageRouter.get("/campaigns/:slug/invitations/:invitationId", async (req, res) 
       return;
     }
 
-    const [rows] = await pool.query<RowDataPacket[]>(
+    const { rows: rows } = await pool.query<QueryResultRow>(
       `SELECT
          cbl.id,
          cbl.acceptance_status,
@@ -239,7 +239,7 @@ manageRouter.get("/campaigns/:slug/invitations/:invitationId", async (req, res) 
        JOIN campaign_methods cm ON cm.id = cbl.method_id
        LEFT JOIN invitation_tokens it ON it.campaign_business_location_id = cbl.id
        LEFT JOIN business_acceptances ba ON ba.campaign_business_location_id = cbl.id
-       WHERE c.slug = ? AND cbl.id = ?
+       WHERE c.slug = $1 AND cbl.id = $2
        LIMIT 1`,
       [req.params.slug, invitationId],
     );
@@ -257,7 +257,7 @@ manageRouter.get("/campaigns/:slug/invitations/:invitationId", async (req, res) 
 });
 
 manageRouter.post("/campaigns/:slug/invitations/:invitationId/accept-changes", async (req, res) => {
-  const connection = await pool.getConnection();
+  const connection = await pool.connect();
   try {
     const invitationId = Number(req.params.invitationId);
     if (!invitationId) {
@@ -265,9 +265,9 @@ manageRouter.post("/campaigns/:slug/invitations/:invitationId/accept-changes", a
       return;
     }
 
-    await connection.beginTransaction();
+    await connection.query("BEGIN");
 
-    const [rows] = await connection.query<RowDataPacket[]>(
+    const { rows: rows } = await connection.query<QueryResultRow>(
       `SELECT
          cbl.id,
          cbl.campaign_id,
@@ -281,20 +281,20 @@ manageRouter.post("/campaigns/:slug/invitations/:invitationId/accept-changes", a
        JOIN campaigns c ON c.id = cbl.campaign_id
        JOIN businesses b ON b.id = cbl.business_id
        LEFT JOIN business_acceptances ba ON ba.campaign_business_location_id = cbl.id
-       WHERE c.slug = ? AND cbl.id = ?
+       WHERE c.slug = $1 AND cbl.id = $2
        LIMIT 1`,
       [req.params.slug, invitationId],
     );
 
     if (rows.length === 0) {
-      await connection.rollback();
+      await connection.query("ROLLBACK");
       res.status(404).json({ error: "Invitation not found" });
       return;
     }
 
     const row = rows[0];
     if (String(row.acceptance_status) !== "changes_requested") {
-      await connection.rollback();
+      await connection.query("ROLLBACK");
       res.status(400).json({ error: "This invitation is not awaiting change review" });
       return;
     }
@@ -314,22 +314,22 @@ manageRouter.post("/campaigns/:slug/invitations/:invitationId/accept-changes", a
       );
       await connection.query(
         `UPDATE campaigns SET
-          campaign_start_date = ?,
-          campaign_end_date = COALESCE(?, campaign_end_date),
+          campaign_start_date = $1,
+          campaign_end_date = COALESCE($2, campaign_end_date),
           updated_at = NOW()
-         WHERE id = ?`,
+         WHERE id = $3`,
         [startDate, endDate, campaignId],
       );
     }
 
-    const [siblings] = await connection.query<RowDataPacket[]>(
+    const { rows: siblings } = await connection.query<QueryResultRow>(
       `SELECT cbl.id
        FROM campaign_business_locations cbl
        JOIN businesses b ON b.id = cbl.business_id
-       WHERE cbl.campaign_id = ?
+       WHERE cbl.campaign_id = $1
          AND (
-           cbl.business_id = ?
-           OR (? != '' AND LOWER(TRIM(b.contact_email)) = ?)
+           cbl.business_id = $2
+           OR ($3::text != '' AND LOWER(TRIM(b.contact_email)) = $4)
          )`,
       [campaignId, businessId, contactEmail, contactEmail],
     );
@@ -340,9 +340,9 @@ manageRouter.post("/campaigns/:slug/invitations/:invitationId/accept-changes", a
         `UPDATE campaign_business_locations SET
           acceptance_status = 'accepted',
           invite_status = 'accepted',
-          giveback_percentage = COALESCE(?, giveback_percentage),
+          giveback_percentage = COALESCE($1, giveback_percentage),
           updated_at = NOW()
-         WHERE id = ?`,
+         WHERE id = $2`,
         [preferredGiveback, cblId],
       );
 
@@ -354,8 +354,8 @@ manageRouter.post("/campaigns/:slug/invitations/:invitationId/accept-changes", a
           net7_acknowledged,
           ach_authorized,
           accepted_at
-        ) VALUES (?, 'Accepted by nonprofit', 1, 1, 1, NOW())
-         ON DUPLICATE KEY UPDATE
+        ) VALUES ($1, 'Accepted by nonprofit', TRUE, TRUE, TRUE, NOW())
+         ON CONFLICT (campaign_business_location_id) DO UPDATE SET
           accepted_at = NOW(),
           updated_at = NOW()`,
         [cblId],
@@ -363,10 +363,10 @@ manageRouter.post("/campaigns/:slug/invitations/:invitationId/accept-changes", a
     }
 
     await evaluateCampaignInvitationPhase(connection, campaignId);
-    await connection.commit();
+    await connection.query("COMMIT");
 
-    const [updatedCampaign] = await connection.query<RowDataPacket[]>(
-      `SELECT campaign_start_date, campaign_end_date FROM campaigns WHERE id = ? LIMIT 1`,
+    const { rows: updatedCampaign } = await connection.query<QueryResultRow>(
+      `SELECT campaign_start_date, campaign_end_date FROM campaigns WHERE id = $1 LIMIT 1`,
       [campaignId],
     );
     const updated = updatedCampaign[0];
@@ -378,7 +378,7 @@ manageRouter.post("/campaigns/:slug/invitations/:invitationId/accept-changes", a
       campaignEndDate: toDateOnlyString(updated?.campaign_end_date) ?? null,
     });
   } catch (err) {
-    await connection.rollback();
+    await connection.query("ROLLBACK");
     console.error(err);
     res.status(500).json({ error: "Failed to accept requested changes" });
   } finally {
@@ -393,18 +393,18 @@ manageRouter.get("/campaigns", async (req, res) => {
       `UPDATE campaigns SET campaign_status = 'live', updated_at = NOW()
        WHERE campaign_status = 'ready_to_launch'
          AND campaign_start_date IS NOT NULL
-         AND campaign_start_date <= CURDATE()`,
+         AND campaign_start_date <= CURRENT_DATE`,
     );
 
     const nonprofitId = Number(req.query.nonprofitId);
     const params: number[] = [];
     let where = "";
     if (nonprofitId) {
-      where = "WHERE c.nonprofit_id = ?";
+      where = "WHERE c.nonprofit_id = $1";
       params.push(nonprofitId);
     }
 
-    const [rows] = await pool.query<CampaignRow[]>(
+    const { rows: rows } = await pool.query<CampaignRow>(
       `SELECT c.id, c.slug, c.campaign_name, c.campaign_status, c.campaign_goal,
               c.raised, c.supporters_going, c.verified_visits, c.campaign_start_date,
               c.campaign_end_date, n.organization_name,
@@ -462,7 +462,7 @@ manageRouter.get("/nonprofits/:nonprofitId/pending-invites", async (req, res) =>
       return;
     }
 
-    const [rows] = await pool.query<RowDataPacket[]>(
+    const { rows: rows } = await pool.query<QueryResultRow>(
       `SELECT
          nci.token,
          nci.invitation_status,
@@ -478,7 +478,7 @@ manageRouter.get("/nonprofits/:nonprofitId/pending-invites", async (req, res) =>
        JOIN business_locations bl ON bl.id = nci.location_id
        JOIN campaigns c ON c.id = nci.campaign_id
        JOIN campaign_methods cm ON cm.id = nci.method_id
-       WHERE nci.nonprofit_id = ? AND nci.invitation_status = 'pending'
+       WHERE nci.nonprofit_id = $1 AND nci.invitation_status = 'pending'
        ORDER BY nci.sent_at DESC`,
       [nonprofitId],
     );
@@ -510,7 +510,7 @@ manageRouter.get("/nonprofits/:nonprofitId/partner-updates", async (req, res) =>
       return;
     }
 
-    const [rows] = await pool.query<RowDataPacket[]>(
+    const { rows: rows } = await pool.query<QueryResultRow>(
       `SELECT
          cbl.id,
          cbl.acceptance_status,
@@ -532,7 +532,7 @@ manageRouter.get("/nonprofits/:nonprofitId/partner-updates", async (req, res) =>
        JOIN campaign_methods cm ON cm.id = cbl.method_id
        LEFT JOIN business_acceptances ba ON ba.campaign_business_location_id = cbl.id
        LEFT JOIN invitation_tokens it ON it.campaign_business_location_id = cbl.id
-       WHERE c.nonprofit_id = ?
+       WHERE c.nonprofit_id = $1
          AND cbl.acceptance_status IN ('invited', 'pending', 'changes_requested')
        ORDER BY
          CASE cbl.acceptance_status WHEN 'changes_requested' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END,
@@ -566,8 +566,8 @@ manageRouter.get("/nonprofits/:nonprofitId/partner-updates", async (req, res) =>
 
 manageRouter.get("/campaigns/:slug/success-engine", async (req, res) => {
   try {
-    const [campaigns] = await pool.query<RowDataPacket[]>(
-      "SELECT id FROM campaigns WHERE slug = ?",
+    const { rows: campaigns } = await pool.query<QueryResultRow>(
+      "SELECT id FROM campaigns WHERE slug = $1",
       [req.params.slug],
     );
     if (campaigns.length === 0) {
@@ -575,9 +575,9 @@ manageRouter.get("/campaigns/:slug/success-engine", async (req, res) => {
       return;
     }
 
-    const [actions] = await pool.query<RowDataPacket[]>(
+    const { rows: actions } = await pool.query<QueryResultRow>(
       `SELECT id, action_type, channel, scheduled_date, title, content, status, completed_at
-       FROM success_engine_actions WHERE campaign_id = ? ORDER BY scheduled_date ASC, id ASC`,
+       FROM success_engine_actions WHERE campaign_id = $1 ORDER BY scheduled_date ASC, id ASC`,
       [campaigns[0].id],
     );
 
@@ -606,12 +606,12 @@ manageRouter.patch("/success-engine/:id", async (req, res) => {
     const params: unknown[] = [];
 
     if (content !== undefined) {
-      updates.push("content = ?");
       params.push(content);
+      updates.push(`content = $${params.length}`);
     }
     if (status && ["scheduled", "ready", "completed"].includes(status)) {
-      updates.push("status = ?");
       params.push(status);
+      updates.push(`status = $${params.length}`);
       if (status === "completed") updates.push("completed_at = NOW()");
     }
 
@@ -622,7 +622,7 @@ manageRouter.patch("/success-engine/:id", async (req, res) => {
 
     params.push(req.params.id);
     await pool.query(
-      `UPDATE success_engine_actions SET ${updates.join(", ")} WHERE id = ?`,
+      `UPDATE success_engine_actions SET ${updates.join(", ")} WHERE id = $${params.length}`,
       params,
     );
     res.json({ success: true });
@@ -634,9 +634,9 @@ manageRouter.patch("/success-engine/:id", async (req, res) => {
 
 manageRouter.get("/campaigns/:slug/settlement", async (req, res) => {
   try {
-    const [campaigns] = await pool.query<RowDataPacket[]>(
+    const { rows: campaigns } = await pool.query<QueryResultRow>(
       `SELECT id, campaign_name, campaign_status, campaign_start_date, campaign_end_date
-       FROM campaigns WHERE slug = ?`,
+       FROM campaigns WHERE slug = $1`,
       [req.params.slug],
     );
     if (campaigns.length === 0) {
@@ -646,22 +646,22 @@ manageRouter.get("/campaigns/:slug/settlement", async (req, res) => {
 
     const campaign = campaigns[0];
 
-    const [settlements] = await pool.query<RowDataPacket[]>(
+    const { rows: settlements } = await pool.query<QueryResultRow>(
       `SELECT s.*, b.business_name, bl.location_name
        FROM settlements s
        LEFT JOIN businesses b ON b.id = s.business_id
        LEFT JOIN business_locations bl ON bl.id = s.location_id
-       WHERE s.campaign_id = ?
+       WHERE s.campaign_id = $1
        ORDER BY b.business_name, bl.location_name`,
       [campaign.id],
     );
 
-    const [receiptStats] = await pool.query<RowDataPacket[]>(
+    const { rows: receiptStats } = await pool.query<QueryResultRow>(
       `SELECT
          COUNT(*) AS total_receipts,
          SUM(CASE WHEN review_status = 'approved' THEN 1 ELSE 0 END) AS approved_receipts,
          SUM(CASE WHEN review_status = 'pending' THEN 1 ELSE 0 END) AS pending_receipts
-       FROM receipts WHERE campaign_id = ?`,
+       FROM receipts WHERE campaign_id = $1`,
       [campaign.id],
     );
 
@@ -688,10 +688,10 @@ manageRouter.get("/campaigns/:slug/settlement", async (req, res) => {
       { eligibleSales: 0, donationPool: 0, forkupFee: 0, netNonprofitAmount: 0 },
     );
 
-    const [donationRows] = await pool.query<RowDataPacket[]>(
+    const { rows: donationRows } = await pool.query<QueryResultRow>(
       `SELECT COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS total
        FROM donations
-       WHERE campaign_id = ? AND donation_type = 'virtual'`,
+       WHERE campaign_id = $1 AND donation_type = 'virtual'`,
       [campaign.id],
     );
 
@@ -722,26 +722,26 @@ manageRouter.get("/campaigns/:slug/settlement", async (req, res) => {
 });
 
 manageRouter.delete("/campaigns/:slug", async (req, res) => {
-  const connection = await pool.getConnection();
+  const connection = await pool.connect();
   try {
     const slug = req.params.slug.replace(/\/+$/, "");
-    await connection.beginTransaction();
+    await connection.query("BEGIN");
 
-    const [campaigns] = await connection.query<RowDataPacket[]>(
-      "SELECT id, campaign_name FROM campaigns WHERE slug = ?",
+    const { rows: campaigns } = await connection.query<QueryResultRow>(
+      "SELECT id, campaign_name FROM campaigns WHERE slug = $1",
       [slug],
     );
     if (campaigns.length === 0) {
-      await connection.rollback();
+      await connection.query("ROLLBACK");
       res.status(404).json({ error: "Campaign not found" });
       return;
     }
 
-    await connection.query("DELETE FROM campaigns WHERE id = ?", [campaigns[0].id]);
-    await connection.commit();
+    await connection.query("DELETE FROM campaigns WHERE id = $1", [campaigns[0].id]);
+    await connection.query("COMMIT");
     res.json({ success: true, slug });
   } catch (err) {
-    await connection.rollback();
+    await connection.query("ROLLBACK");
     console.error(err);
     res.status(500).json({ error: "Failed to delete campaign" });
   } finally {
@@ -750,17 +750,17 @@ manageRouter.delete("/campaigns/:slug", async (req, res) => {
 });
 
 manageRouter.post("/campaigns/:slug/go-live", async (req, res) => {
-  const connection = await pool.getConnection();
+  const connection = await pool.connect();
   try {
     const slug = req.params.slug.replace(/\/+$/, "");
-    await connection.beginTransaction();
+    await connection.query("BEGIN");
 
-    const [campaigns] = await connection.query<RowDataPacket[]>(
-      "SELECT id, campaign_status, campaign_start_date FROM campaigns WHERE slug = ?",
+    const { rows: campaigns } = await connection.query<QueryResultRow>(
+      "SELECT id, campaign_status, campaign_start_date FROM campaigns WHERE slug = $1",
       [slug],
     );
     if (campaigns.length === 0) {
-      await connection.rollback();
+      await connection.query("ROLLBACK");
       res.status(404).json({ error: "Campaign not found" });
       return;
     }
@@ -768,7 +768,7 @@ manageRouter.post("/campaigns/:slug/go-live", async (req, res) => {
     const campaign = campaigns[0];
     const status = String(campaign.campaign_status);
     if (status !== "ready_to_launch") {
-      await connection.rollback();
+      await connection.query("ROLLBACK");
       res.status(400).json({
         error:
           status === "live"
@@ -783,18 +783,18 @@ manageRouter.post("/campaigns/:slug/go-live", async (req, res) => {
       `UPDATE campaigns SET
          campaign_status = 'live',
          campaign_start_date = CASE
-           WHEN campaign_start_date IS NULL OR campaign_start_date > ? THEN ?
+           WHEN campaign_start_date IS NULL OR campaign_start_date > $1 THEN $2
            ELSE campaign_start_date
          END,
          updated_at = NOW()
-       WHERE id = ?`,
+       WHERE id = $3`,
       [today, today, campaign.id],
     );
 
-    await connection.commit();
+    await connection.query("COMMIT");
     res.json({ success: true, status: "live", slug });
   } catch (err) {
-    await connection.rollback();
+    await connection.query("ROLLBACK");
     console.error(err);
     res.status(500).json({ error: "Failed to publish campaign" });
   } finally {
@@ -803,12 +803,12 @@ manageRouter.post("/campaigns/:slug/go-live", async (req, res) => {
 });
 
 manageRouter.post("/campaigns/:slug/lock", async (req, res) => {
-  const connection = await pool.getConnection();
+  const connection = await pool.connect();
   try {
-    await connection.beginTransaction();
+    await connection.query("BEGIN");
 
-    const [campaigns] = await connection.query<RowDataPacket[]>(
-      "SELECT id, campaign_status FROM campaigns WHERE slug = ?",
+    const { rows: campaigns } = await connection.query<QueryResultRow>(
+      "SELECT id, campaign_status FROM campaigns WHERE slug = $1",
       [req.params.slug],
     );
     if (campaigns.length === 0) {
@@ -823,19 +823,19 @@ manageRouter.post("/campaigns/:slug/lock", async (req, res) => {
     }
 
     await connection.query(
-      `UPDATE campaigns SET campaign_status = 'settlement', updated_at = NOW() WHERE id = ?`,
+      `UPDATE campaigns SET campaign_status = 'settlement', updated_at = NOW() WHERE id = $1`,
       [campaignId],
     );
 
     await connection.query(
-      `UPDATE settlements SET locked_at = NOW(), report_generated_at = NOW() WHERE campaign_id = ?`,
+      `UPDATE settlements SET locked_at = NOW(), report_generated_at = NOW() WHERE campaign_id = $1`,
       [campaignId],
     );
 
-    await connection.commit();
+    await connection.query("COMMIT");
     res.json({ success: true, status: "settlement" });
   } catch (err) {
-    await connection.rollback();
+    await connection.query("ROLLBACK");
     console.error(err);
     res.status(500).json({ error: "Failed to lock campaign" });
   } finally {

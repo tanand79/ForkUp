@@ -1,5 +1,4 @@
-import mysql from "mysql2/promise";
-import type { Pool } from "mysql2/promise";
+import { Pool } from "pg";
 import { config } from "../config";
 
 let poolInstance: Pool | null = null;
@@ -7,17 +6,18 @@ let poolInstance: Pool | null = null;
 function createPool() {
   const raw = config.databaseUrl;
   const useSsl = shouldUseSsl(raw);
-  const uri = raw.replace(/[?&]ssl=(true|false)/i, "").replace(/\?$/, "");
+  const connectionString = raw
+    .replace(/([?&])ssl=(true|false)(&?)/i, (_match, prefix, _value, suffix) =>
+      prefix === "?" && suffix ? "?" : "",
+    )
+    .replace(/[?&]$/, "");
 
-  if (useSsl) {
-    const rejectUnauthorized = process.env.DB_SSL_REJECT_UNAUTHORIZED !== "false";
-    return mysql.createPool({
-      uri,
-      ssl: { rejectUnauthorized },
-    });
-  }
-
-  return mysql.createPool(uri);
+  return new Pool({
+    connectionString,
+    ssl: useSsl
+      ? { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== "false" }
+      : undefined,
+  });
 }
 
 function shouldUseSsl(raw: string): boolean {

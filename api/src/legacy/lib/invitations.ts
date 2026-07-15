@@ -1,16 +1,16 @@
 import { randomBytes } from "crypto";
-import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
+import type { PoolClient, QueryResultRow } from "pg";
 
 export function generateInvitationToken(): string {
   return randomBytes(32).toString("hex");
 }
 
 export async function ensureInvitationToken(
-  connection: PoolConnection,
+  connection: PoolClient,
   campaignBusinessLocationId: number,
 ): Promise<string> {
-  const [existing] = await connection.query<RowDataPacket[]>(
-    "SELECT token FROM invitation_tokens WHERE campaign_business_location_id = ?",
+  const { rows: existing } = await connection.query<QueryResultRow>(
+    "SELECT token FROM invitation_tokens WHERE campaign_business_location_id = $1",
     [campaignBusinessLocationId],
   );
   if (existing.length > 0) {
@@ -18,19 +18,19 @@ export async function ensureInvitationToken(
   }
 
   const token = generateInvitationToken();
-  await connection.query<ResultSetHeader>(
-    "INSERT INTO invitation_tokens (campaign_business_location_id, token) VALUES (?, ?)",
+  await connection.query<{ id: number }>(
+    "INSERT INTO invitation_tokens (campaign_business_location_id, token) VALUES ($1, $2) RETURNING id",
     [campaignBusinessLocationId, token],
   );
   return token;
 }
 
 export async function evaluateCampaignInvitationPhase(
-  connection: PoolConnection,
+  connection: PoolClient,
   campaignId: number,
 ): Promise<void> {
-  const [rows] = await connection.query<RowDataPacket[]>(
-    `SELECT acceptance_status FROM campaign_business_locations WHERE campaign_id = ?`,
+  const { rows: rows } = await connection.query<QueryResultRow>(
+    `SELECT acceptance_status FROM campaign_business_locations WHERE campaign_id = $1`,
     [campaignId],
   );
   if (rows.length === 0) return;
@@ -44,7 +44,7 @@ export async function evaluateCampaignInvitationPhase(
   if (hasAccepted && allResolved) {
     await connection.query(
       `UPDATE campaigns SET campaign_status = 'ready_to_launch', updated_at = NOW()
-       WHERE id = ? AND campaign_status = 'invitation_phase'`,
+       WHERE id = $1 AND campaign_status = 'invitation_phase'`,
       [campaignId],
     );
   }
@@ -54,11 +54,11 @@ export async function evaluateCampaignInvitationPhase(
 
 /** Public directory only lists `live` campaigns — promote when the start date arrives. */
 export async function maybePromoteCampaignToLive(
-  connection: PoolConnection,
+  connection: PoolClient,
   campaignId: number,
 ): Promise<void> {
-  const [rows] = await connection.query<RowDataPacket[]>(
-    `SELECT campaign_status, campaign_start_date FROM campaigns WHERE id = ?`,
+  const { rows: rows } = await connection.query<QueryResultRow>(
+    `SELECT campaign_status, campaign_start_date FROM campaigns WHERE id = $1`,
     [campaignId],
   );
   if (rows.length === 0) return;
@@ -79,7 +79,7 @@ export async function maybePromoteCampaignToLive(
   if (start.getTime() <= today.getTime()) {
     await connection.query(
       `UPDATE campaigns SET campaign_status = 'live', updated_at = NOW()
-       WHERE id = ? AND campaign_status = 'ready_to_launch'`,
+       WHERE id = $1 AND campaign_status = 'ready_to_launch'`,
       [campaignId],
     );
   }
